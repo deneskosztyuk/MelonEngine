@@ -2154,7 +2154,7 @@ impl Renderer {
         mark(encoder, timer, timings::Mark::Gi);
         let clouds_on = match (&target.clouds, cloud_params) {
             (Some(view), Some(params)) => {
-                scene.clouds.update(view, frame, params);
+                scene.clouds.update(view, frame, params, ao_on || ssgi_on);
                 scene.clouds.render(encoder, &scene.frame_bind_group, view);
                 true
             }
@@ -3101,10 +3101,11 @@ impl SceneRenderer {
     fn match_cloud_view(&mut self, target: &mut ViewportTarget, on: bool) {
         match (on, target.clouds.is_some()) {
             (true, false) => {
-                target.clouds = Some(
-                    self.clouds
-                        .create_view(target.size.width, target.size.height),
-                );
+                target.clouds = Some(self.clouds.create_view(
+                    target.size.width,
+                    target.size.height,
+                    &target.ssao.depth_view,
+                ));
             }
             (false, true) => target.clouds = None,
             _ => {}
@@ -10655,6 +10656,11 @@ mod tests {
             Box::new(clouds::check_noise_is_built_once),
             Box::new(clouds::check_clouds_are_finite_for_any_sun),
             Box::new(clouds::check_thumbnail_draws_no_clouds),
+            Box::new(clouds::check_static_camera_converges_to_the_full_march),
+            Box::new(clouds::check_camera_cut_resets_the_history),
+            Box::new(clouds::check_resize_resets_the_history),
+            Box::new(clouds::check_switching_clouds_on_and_off_is_clean),
+            Box::new(clouds::check_geometry_skip_changes_nothing),
         ];
 
         #[cfg(target_os = "windows")]

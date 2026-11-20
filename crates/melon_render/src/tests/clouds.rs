@@ -2,6 +2,7 @@
 //! event loop per process, so they are not `#[test]`s of their own).
 
 use super::*;
+use crate::clouds::CloudView;
 use melon_core::{CloudQuality, CloudSettings, Environment, RenderQuality};
 
 fn clouds_env(coverage: f32) -> Environment {
@@ -62,7 +63,7 @@ fn slab(
     let cube: melon_core::Handle<melon_core::Model> = server.load("builtin:cube");
     vec![(
         glam::Mat4::from_scale_rotation_translation(
-            glam::Vec3::new(3.0, 0.2, 3.0),
+            glam::Vec3::new(4.0, 0.2, 4.0),
             glam::Quat::IDENTITY,
             glam::Vec3::new(0.0, 6.6, 3.75),
         ),
@@ -310,6 +311,180 @@ pub(super) fn check_thumbnail_draws_no_clouds(r: &mut Renderer) -> Result<(), St
         return Err(format!(
             "thumbnail_draws_no_clouds: view {has_view}, {} pixels differ",
             differing(&clear, &cloudy)
+        ));
+    }
+    Ok(())
+}
+
+/// `frame` seen from `camera`.
+fn seen_from(mut frame: FrameData, camera: melon_core::Camera) -> FrameData {
+    frame.view_proj = camera.view_proj();
+    frame.eye = camera.eye;
+    frame
+}
+
+pub(super) fn check_static_camera_converges_to_the_full_march(
+    r: &mut Renderer,
+) -> Result<(), String> {
+    let mut server = server_at(7600);
+    let models = slab(&mut server);
+    let mut image = |block, coverage| {
+        r.scene.clouds.block_override = Some(block);
+        let frames: Vec<_> = (0..64)
+            .map(|_| frame_of(&models, sun(40.0), clouds_env(coverage), CloudQuality::High))
+            .collect();
+        let mut target = fresh_target(r);
+        render(r, &mut server, &mut target, &frames)
+    };
+    let full = image(1, 0.8);
+    let quarter = image(4, 0.8);
+    let clear = image(1, 0.0);
+    r.scene.clouds.block_override = None;
+    // The comparison must have clouds to compare.
+    let visible = differing(&full, &clear);
+    if visible < 200 {
+        return Err(format!(
+            "static_camera_converges_to_the_full_march: only {visible} cloudy pixels"
+        ));
+    }
+    let diffs: Vec<u32> = full
+        .chunks(4)
+        .zip(quarter.chunks(4))
+        .flat_map(|(a, b)| (0..3).map(move |i| u32::from(a[i].abs_diff(b[i]))))
+        .collect();
+    let mean = diffs.iter().sum::<u32>() as f32 / diffs.len() as f32;
+    let max = diffs.iter().copied().max().unwrap_or(0);
+    if mean >= 2.0 || max >= 8 {
+        return Err(format!(
+            "static_camera_converges_to_the_full_march: mean {mean}, max {max}"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_camera_cut_resets_the_history(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(7700);
+    let models = slab(&mut server);
+    let turned = melon_core::Camera {
+        center: glam::Vec3::new(6.0, 9.6, 0.0),
+        ..sky_camera()
+    };
+    let frame = |camera| {
+        seen_from(
+            frame_of(&models, sun(40.0), clouds_env(0.6), CloudQuality::High),
+            camera,
+        )
+    };
+    let mut frames: Vec<_> = (0..6).map(|_| frame(sky_camera())).collect();
+    frames.push(frame(turned));
+    let mut target = fresh_target(r);
+    let after_cut = render(r, &mut server, &mut target, &frames);
+    let mut target = fresh_target(r);
+    let fresh = render(r, &mut server, &mut target, &[frame(turned)]);
+    if after_cut != fresh {
+        return Err(format!(
+            "camera_cut_resets_the_history: {} pixels differ from a fresh view",
+            differing(&after_cut, &fresh)
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_resize_resets_the_history(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(7800);
+    let models = slab(&mut server);
+    let frame = || frame_of(&models, sun(40.0), clouds_env(0.6), CloudQuality::High);
+    let mut old = fresh_target(r);
+    let frames: Vec<_> = (0..5).map(|_| frame()).collect();
+    render(r, &mut server, &mut old, &frames);
+    // A resized viewport is a new target: it starts without history.
+    let size = winit::dpi::PhysicalSize::new(TEST_SIZE + 32, TEST_SIZE + 32);
+    let mut resized = r.create_viewport_target(size);
+    let a = render(r, &mut server, &mut resized, &[frame()]);
+    let mut fresh = r.create_viewport_target(size);
+    let b = render(r, &mut server, &mut fresh, &[frame()]);
+    let frames_run = resized.clouds.as_ref().map(CloudView::frames);
+    if a != b || frames_run != Some(1) {
+        return Err(format!(
+            "resize_resets_the_history: {} pixels differ, frames {frames_run:?}",
+            differing(&a, &b)
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_switching_clouds_on_and_off_is_clean(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(7900);
+    let models = slab(&mut server);
+    let scope = r.device().push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut target = fresh_target(r);
+    let steps = [
+        (CloudQuality::High, 0.5),
+        (CloudQuality::High, 0.0),
+        (CloudQuality::High, 0.5),
+        (CloudQuality::Off, 0.5),
+        (CloudQuality::High, 0.5),
+        (CloudQuality::High, 0.5),
+    ];
+    for (quality, coverage) in steps {
+        let frame = frame_of(&models, sun(40.0), clouds_env(coverage), quality);
+        render(r, &mut server, &mut target, &[frame]);
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("switching_clouds_on_and_off_is_clean: {e}"));
+    }
+    // Two frames since the last switch on: the history started afresh.
+    let frames_run = target.clouds.as_ref().map(CloudView::frames);
+    if frames_run != Some(2) {
+        return Err(format!(
+            "switching_clouds_on_and_off_is_clean: {frames_run:?} frames since switching on"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_geometry_skip_changes_nothing(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(8000);
+    let models = slab(&mut server);
+    r.scene.clouds.block_override = Some(1);
+    let env = |coverage| Environment {
+        ao_strength: 1.0,
+        ..clouds_env(coverage)
+    };
+    let mut image = |models: &[_], coverage, ao| {
+        let mut frame = frame_of(models, sun(40.0), env(coverage), CloudQuality::High);
+        frame.quality.ao = ao;
+        let frames = [frame];
+        let mut target = fresh_target(r);
+        let pixels = render(r, &mut server, &mut target, &frames);
+        let covered = if target.clouds.is_some() {
+            read_clouds(r, &target)
+                .iter()
+                .filter(|t| t[3] == 1.0 && t[..3] == [0.0; 3])
+                .count()
+        } else {
+            0
+        };
+        (pixels, covered)
+    };
+    // Sky pixels: where the slab leaves the clear sky as it is.
+    let (empty, _) = image(&[], 0.0, false);
+    let (slabbed, _) = image(&models, 0.0, false);
+    let (with_ao, skipped) = image(&models, 1.0, true);
+    let (without_ao, skipped_without) = image(&models, 1.0, false);
+    let changed = (0..empty.len() / 4)
+        .filter(|&i| empty[i * 4..i * 4 + 4] == slabbed[i * 4..i * 4 + 4])
+        .filter(|&i| with_ao[i * 4..i * 4 + 4] != without_ao[i * 4..i * 4 + 4])
+        .count();
+    r.scene.clouds.block_override = None;
+    if skipped <= skipped_without {
+        return Err(format!(
+            "geometry_skip_changes_nothing: the skip never ran ({skipped} vs {skipped_without} empty texels)"
+        ));
+    }
+    if changed != 0 {
+        return Err(format!(
+            "geometry_skip_changes_nothing: {changed} sky pixels differ"
         ));
     }
     Ok(())

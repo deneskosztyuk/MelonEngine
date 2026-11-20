@@ -7,13 +7,15 @@
 use std::cell::Cell;
 
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use melon_core::CloudQuality;
 
-use crate::FrameData;
+use crate::{FrameData, gi::ssgi::is_camera_cut};
 
 /// Format of the cloud target: rgb = scattered radiance, a = transmittance.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Format of the per-texel representative distance (< 0: no data).
+const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NOISE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const BASE_SIZE: u32 = 128;
 const DETAIL_SIZE: u32 = 32;
@@ -73,6 +75,13 @@ struct CloudUniform {
     size: [f32; 2],
     steps: u32,
     light_steps: u32,
+    /// Last frame's camera (reprojection).
+    prev_view_proj: [[f32; 4]; 4],
+    prev_eye: [f32; 3],
+    history_valid: u32,
+    block: u32,
+    has_depth: u32,
+    _pad: [u32; 2],
 }
 
 /// sky.wgsl `CloudComposite`.
@@ -98,33 +107,54 @@ pub(crate) struct Clouds {
     noise: Option<Noise>,
     /// Times the noise was generated (it is built on first use, once).
     pub noise_builds: u32,
+    /// Overrides `CloudParams::block` (tests compare update fractions).
+    pub block_override: Option<u32>,
     march_layout: wgpu::BindGroupLayout,
     march_pipeline: wgpu::RenderPipeline,
     noise_sampler: wgpu::Sampler,
+    /// Linear clamp: the history reprojection and the sky's upsample.
+    composite_sampler: wgpu::Sampler,
     /// Group 1 of the sky pipeline.
     pub(crate) composite_layout: wgpu::BindGroupLayout,
-    composite_sampler: wgpu::Sampler,
     composite_on: wgpu::Buffer,
     /// `enabled = 0`: the sky draws as without clouds.
     no_clouds: wgpu::BindGroup,
 }
 
-/// One view's cloud target, uniform and bind groups.
+/// One view's cloud history, uniform and bind groups. Frame parity p writes
+/// `history[p]` / `distance[p]` and reads the other pair.
 pub(crate) struct CloudView {
-    texture: wgpu::Texture,
+    // Read by tests only; the views below keep the textures alive.
+    #[cfg_attr(not(test), allow(dead_code))]
+    history: [wgpu::Texture; 2],
+    /// Marching pass output views: [parity] -> (history, distance).
+    targets: [(wgpu::TextureView, wgpu::TextureView); 2],
     uniform: wgpu::Buffer,
-    march_group: wgpu::BindGroup,
-    composite_group: wgpu::BindGroup,
+    march_groups: [wgpu::BindGroup; 2],
+    composite_groups: [wgpu::BindGroup; 2],
     size: (u32, u32),
-    /// Frames the clouds ran on this view (jitter).
+    /// Frames since the history started (jitter, update order, parity).
     frame: Cell<u32>,
+    /// Camera of the last frame (`None`: no history).
+    prev: Cell<Option<(Mat4, Vec3)>>,
 }
 
 impl CloudView {
+    /// Frames since the history started (a reset starts from 0).
+    #[cfg(test)]
+    pub(crate) fn frames(&self) -> u32 {
+        self.frame.get()
+    }
+
     /// The texture the last frame's result is in.
     #[cfg(test)]
     pub(crate) fn latest(&self) -> &wgpu::Texture {
-        &self.texture
+        &self.history[self.latest_slot()]
+    }
+
+    /// Parity of the frame `update` last counted.
+    fn latest_slot(&self) -> usize {
+        (self.frame.get().wrapping_sub(1) % 2) as usize
     }
 }
 
@@ -182,6 +212,27 @@ impl Clouds {
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
                 entry(4, UNIFORM),
+                entry(5, float_texture(D2)),
+                entry(
+                    6,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    7,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    8,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -218,7 +269,7 @@ impl Clouds {
                 module: &module,
                 entry_point: Some("fs_march"),
                 compilation_options: Default::default(),
-                targets: &[Some(FORMAT.into())],
+                targets: &[Some(FORMAT.into()), Some(DISTANCE_FORMAT.into())],
             }),
             multiview_mask: None,
             cache: None,
@@ -271,11 +322,12 @@ impl Clouds {
             queue: queue.clone(),
             noise: None,
             noise_builds: 0,
+            block_override: None,
             march_layout,
             march_pipeline,
             noise_sampler: sampler(device, "cloud noise sampler", wgpu::AddressMode::Repeat),
-            composite_layout,
             composite_sampler,
+            composite_layout,
             composite_on,
             no_clouds,
         }
@@ -377,29 +429,40 @@ impl Clouds {
         }
     }
 
-    /// The target, uniform and bind groups of a `width` x `height` view
-    /// (builds the noise on first use).
-    pub(crate) fn create_view(&mut self, width: u32, height: u32) -> CloudView {
+    /// The history, uniform and bind groups of a `width` x `height` view
+    /// (builds the noise on first use). `depth` is the view's prepass depth.
+    pub(crate) fn create_view(
+        &mut self,
+        width: u32,
+        height: u32,
+        depth: &wgpu::TextureView,
+    ) -> CloudView {
         self.ensure_noise();
         let noise = self.noise.as_ref().expect("built above");
         let size = cloud_size(width, height);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cloud target"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
+        let texture = |label, format| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let history = [0, 1].map(|_| texture("cloud history", FORMAT));
+        let distance = [0, 1].map(|_| texture("cloud distance", DISTANCE_FORMAT));
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let history_views = [view(&history[0]), view(&history[1])];
+        let distance_views = [view(&distance[0]), view(&distance[1])];
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cloud uniform"),
             size: std::mem::size_of::<CloudUniform>() as u64,
@@ -410,44 +473,73 @@ impl Clouds {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
-        let march_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cloud march bind group"),
-            layout: &self.march_layout,
-            entries: &[
-                texture_entry(0, &noise.base),
-                texture_entry(1, &noise.detail),
-                texture_entry(2, &noise.weather),
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.noise_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: uniform.as_entire_binding(),
-                },
-            ],
+        let march_groups = [0, 1].map(|p| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud march bind group"),
+                layout: &self.march_layout,
+                entries: &[
+                    texture_entry(0, &noise.base),
+                    texture_entry(1, &noise.detail),
+                    texture_entry(2, &noise.weather),
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.noise_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    texture_entry(5, &history_views[1 - p]),
+                    texture_entry(6, &distance_views[1 - p]),
+                    texture_entry(7, depth),
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::Sampler(&self.composite_sampler),
+                    },
+                ],
+            })
         });
-        let composite_group = composite_group(
-            &self.device,
-            &self.composite_layout,
-            &view,
-            &self.composite_sampler,
-            &self.composite_on,
-        );
+        let composite_groups = [0, 1].map(|p| {
+            composite_group(
+                &self.device,
+                &self.composite_layout,
+                &history_views[p],
+                &self.composite_sampler,
+                &self.composite_on,
+            )
+        });
+        let [h0, h1] = history_views;
+        let [d0, d1] = distance_views;
         CloudView {
-            texture,
+            history,
+            targets: [(h0, d0), (h1, d1)],
             uniform,
-            march_group,
-            composite_group,
+            march_groups,
+            composite_groups,
             size,
             frame: Cell::new(0),
+            prev: Cell::new(None),
         }
     }
 
-    /// Writes `view`'s uniform for this frame.
-    pub(crate) fn update(&self, view: &CloudView, frame: &FrameData, params: CloudParams) {
+    /// Writes `view`'s uniform for this frame and counts it. A camera cut
+    /// drops the history (everything marches, the frame count restarts).
+    /// `has_depth`: the frame has a prepass to skip covered texels with.
+    pub(crate) fn update(
+        &self,
+        view: &CloudView,
+        frame: &FrameData,
+        params: CloudParams,
+        has_depth: bool,
+    ) {
         let c = &frame.environment.clouds;
         let wind = melon_core::wind_offset(c, frame.time, WEATHER_TILE_M * f64::from(c.scale));
+        let prev = view.prev.take();
+        let valid = prev.is_some_and(|(m, e)| !is_camera_cut(m, e, frame.view_proj, frame.eye));
+        if !valid {
+            view.frame.set(0);
+        }
+        let (prev_view_proj, prev_eye) = prev.unwrap_or((frame.view_proj, frame.eye));
         let uniform = CloudUniform {
             inv_view_proj: Mat4::inverse(&frame.view_proj).to_cols_array_2d(),
             eye: frame.eye.to_array(),
@@ -459,9 +551,16 @@ impl Clouds {
             size: [view.size.0 as f32, view.size.1 as f32],
             steps: params.steps,
             light_steps: params.light_steps,
+            prev_view_proj: prev_view_proj.to_cols_array_2d(),
+            prev_eye: prev_eye.to_array(),
+            history_valid: u32::from(valid),
+            block: self.block_override.unwrap_or(params.block),
+            has_depth: u32::from(has_depth),
+            _pad: [0; 2],
         };
         self.queue
             .write_buffer(&view.uniform, 0, bytemuck::bytes_of(&uniform));
+        view.prev.set(Some((frame.view_proj, frame.eye)));
         view.frame.set(view.frame.get().wrapping_add(1));
     }
 
@@ -472,11 +571,11 @@ impl Clouds {
         frame: &wgpu::BindGroup,
         view: &CloudView,
     ) {
-        let target = view.texture.create_view(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("melon_render cloud march pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target,
+        // `update` counted this frame: its parity picks the history it writes.
+        let p = view.latest_slot();
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -484,7 +583,12 @@ impl Clouds {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
-            })],
+            })
+        };
+        let (history, distance) = &view.targets[p];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("melon_render cloud march pass"),
+            color_attachments: &[attachment(history), attachment(distance)],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -492,14 +596,14 @@ impl Clouds {
         });
         pass.set_pipeline(&self.march_pipeline);
         pass.set_bind_group(0, frame, &[]);
-        pass.set_bind_group(1, &view.march_group, &[]);
+        pass.set_bind_group(1, &view.march_groups[p], &[]);
         pass.draw(0..3, 0..1);
     }
 
     /// Group 1 of the sky pipeline for `view`, or the stand-in that draws
     /// the sky without clouds.
     pub(crate) fn composite<'a>(&'a self, view: Option<&'a CloudView>) -> &'a wgpu::BindGroup {
-        view.map_or(&self.no_clouds, |v| &v.composite_group)
+        view.map_or(&self.no_clouds, |v| &v.composite_groups[v.latest_slot()])
     }
 }
 
@@ -552,7 +656,7 @@ mod tests {
 
     #[test]
     fn uniform_sizes_match_the_shader_layout() {
-        assert_eq!(std::mem::size_of::<CloudUniform>(), 128);
+        assert_eq!(std::mem::size_of::<CloudUniform>(), 224);
         assert_eq!(std::mem::size_of::<CloudCompositeUniform>(), 16);
     }
 }

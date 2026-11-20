@@ -40,6 +40,14 @@ struct CloudUniform {
     size: vec2f,
     steps: u32,
     light_steps: u32,
+    // Last frame's camera, for reprojecting the history.
+    prev_view_proj: mat4x4f,
+    prev_eye: vec3f,
+    history_valid: u32,
+    // 1, 2 or 4: a texel marches once in block * block frames.
+    block: u32,
+    // 1 when the frame has a depth prepass to skip covered texels with.
+    has_depth: u32,
 };
 
 @group(1) @binding(0) var base_tex: texture_3d<f32>;
@@ -47,6 +55,12 @@ struct CloudUniform {
 @group(1) @binding(2) var weather_tex: texture_2d<f32>;
 @group(1) @binding(3) var noise_sampler: sampler;
 @group(1) @binding(4) var<uniform> u: CloudUniform;
+// Last frame's result (rgb scatter, a transmittance) and the distance it
+// represents per texel (< 0: no data), and this frame's prepass depth.
+@group(1) @binding(5) var prev_tex: texture_2d<f32>;
+@group(1) @binding(6) var prev_dist: texture_2d<f32>;
+@group(1) @binding(7) var depth_tex: texture_depth_2d;
+@group(1) @binding(8) var history_sampler: sampler;
 
 const PI: f32 = 3.14159265;
 // Noise tile edges in metres at scale 1 (the weather period is what
@@ -243,29 +257,34 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     return out;
 }
 
-@fragment
-fn fs_march(in: VsOut) -> @location(0) vec4f {
-    let uv = in.clip_pos.xy / u.size;
-    let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let near = u.inv_view_proj * vec4f(ndc, 0.0, 1.0);
-    let mid = u.inv_view_proj * vec4f(ndc, 0.5, 1.0);
-    let rd = normalize(mid.xyz / mid.w - near.xyz / near.w);
-    let ro = u.eye;
+struct Marched {
+    color: vec4f,
+    // Transmittance-weighted mean distance of the cloud the ray met.
+    dist: f32,
+};
+
+fn march(ro: vec3f, rd: vec3f, px: vec2f) -> Marched {
+    var out: Marched;
+    out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+    // No cloud: the history reprojects as if it sat far away.
+    out.dist = 100000.0;
 
     let span = shell_interval(ro, rd);
     let t0 = span.x;
     let len = min(span.y - span.x, MAX_MARCH);
     if (len <= 0.0 || (rd.y <= 0.0 && ro.y < u.settings.z)) {
-        return vec4f(0.0, 0.0, 0.0, 1.0);
+        return out;
     }
 
     let l = cloud_light(ro);
     let cos_t = dot(rd, l.sun_dir);
     let steps = max(u.steps, 1u);
     let dt = len / f32(steps);
-    var t = t0 + dt * ign(in.clip_pos.xy + 5.588238 * f32(u.frame % 64u));
+    var t = t0 + dt * ign(px + 5.588238 * f32(u.frame % 64u));
     var trans = 1.0;
     var radiance = vec3f(0.0);
+    var dist_sum = 0.0;
+    var weight_sum = 0.0;
     let end = t0 + len;
     for (var i = 0u; i < steps; i++) {
         if (trans < 0.01 || t > end) {
@@ -287,6 +306,8 @@ fn fs_march(in: VsOut) -> @location(0) vec4f {
         let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.35, 1.0, clamp(hf, 0.0, 1.0));
         let absorbed = 1.0 - exp(-od);
         radiance += trans * absorbed * (sun + ambient);
+        dist_sum += t * trans * absorbed;
+        weight_sum += trans * absorbed;
         trans *= 1.0 - absorbed;
         t += dt;
     }
@@ -295,5 +316,89 @@ fn fs_march(in: VsOut) -> @location(0) vec4f {
     let haze = smoothstep(40000.0, 140000.0, t0);
     radiance *= 1.0 - haze;
     trans = mix(trans, 1.0, haze);
-    return vec4f(min(radiance, vec3f(60000.0)), clamp(trans, 0.0, 1.0));
+    out.color = vec4f(min(radiance, vec3f(60000.0)), clamp(trans, 0.0, 1.0));
+    out.dist = select(t0 + len * 0.5, dist_sum / max(weight_sum, 1e-6), weight_sum > 0.01);
+    return out;
+}
+
+fn bayer2(p: vec2u) -> u32 {
+    let a = p.x & 1u;
+    let b = p.y & 1u;
+    return 2u * (a ^ b) + b;
+}
+
+// Position of a texel in the update order of a block x block tile.
+fn update_slot(texel: vec2u, block: u32) -> u32 {
+    if (block >= 4u) {
+        return 4u * bayer2(texel) + bayer2(texel >> vec2u(1u));
+    }
+    if (block == 2u) {
+        return bayer2(texel);
+    }
+    return 0u;
+}
+
+// Whether the prepass saw geometry over this texel and the ones around it
+// (the upsample reads a 3 x 3 neighbourhood): the sky shows none of it.
+fn covered(texel: vec2i) -> bool {
+    let last = vec2i(textureDimensions(depth_tex)) - vec2i(1);
+    if (textureLoad(depth_tex, clamp(texel * 4 + vec2i(2), vec2i(0), last), 0) >= 1.0) {
+        return false;
+    }
+    for (var y = -4; y < 8; y++) {
+        for (var x = -4; x < 8; x++) {
+            let p = clamp(texel * 4 + vec2i(x, y), vec2i(0), last);
+            if (textureLoad(depth_tex, p, 0) >= 1.0) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+struct FsOut {
+    @location(0) color: vec4f,
+    @location(1) dist: f32,
+};
+
+@fragment
+fn fs_march(in: VsOut) -> FsOut {
+    var out: FsOut;
+    let texel = vec2i(in.clip_pos.xy);
+    if (u.has_depth != 0u && covered(texel)) {
+        out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+        out.dist = -1.0;
+        return out;
+    }
+    let uv = in.clip_pos.xy / u.size;
+    let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let near = u.inv_view_proj * vec4f(ndc, 0.0, 1.0);
+    let mid = u.inv_view_proj * vec4f(ndc, 0.5, 1.0);
+    let rd = normalize(mid.xyz / mid.w - near.xyz / near.w);
+
+    // Where the point this texel showed last frame was on screen.
+    var have = false;
+    var history = vec4f(0.0, 0.0, 0.0, 1.0);
+    var dist = 0.0;
+    if (u.history_valid != 0u) {
+        dist = textureLoad(prev_dist, texel, 0).r;
+        let clip = u.prev_view_proj * vec4f(u.eye + rd * dist, 1.0);
+        if (dist >= 0.0 && clip.w > 0.0) {
+            let puv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
+            if (all(puv >= vec2f(0.0)) && all(puv < vec2f(1.0))) {
+                history = textureSampleLevel(prev_tex, history_sampler, puv, 0.0);
+                have = true;
+            }
+        }
+    }
+    let turn = update_slot(vec2u(texel), u.block) == u.frame % (u.block * u.block);
+    if (have && !turn) {
+        out.color = history;
+        out.dist = dist;
+        return out;
+    }
+    let m = march(u.eye, rd, in.clip_pos.xy);
+    out.color = select(m.color, mix(history, m.color, 0.25), have);
+    out.dist = m.dist;
+    return out;
 }
