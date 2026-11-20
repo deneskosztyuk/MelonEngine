@@ -65,13 +65,13 @@ struct CloudUniform {
 const PI: f32 = 3.14159265;
 // Noise tile edges in metres at scale 1 (the weather period is what
 // `wind_offset` wraps by; the others divide it).
-const WEATHER_TILE: f32 = 16384.0;
-const BASE_TILE: f32 = 4096.0;
-const DETAIL_TILE: f32 = 512.0;
+const WEATHER_TILE: f32 = 8192.0;
+const BASE_TILE: f32 = 2048.0;
+const DETAIL_TILE: f32 = 256.0;
 // Extinction per metre at density 1.
-const EXTINCTION: f32 = 0.03;
+const EXTINCTION: f32 = 0.012;
 // Longest stretch of the shell one ray marches.
-const MAX_MARCH: f32 = 45000.0;
+const MAX_MARCH: f32 = 24000.0;
 
 struct CloudLight {
     sun_dir: vec3f,
@@ -87,9 +87,10 @@ fn cloud_light(world_pos: vec3f) -> CloudLight {
     l.sun_dir = light.direction / len;
     // The planet's shadow: the sun fades out as it sets.
     let sun_up = smoothstep(-0.06, 0.02, l.sun_dir.y);
-    l.sun_radiance = PI * light.color * sun_up;
-    l.ambient_top = light.ambient * light.sky_color;
-    l.ambient_bottom = light.ambient * light.ground_color;
+    // As the mesh shader: a white wall facing the sun shows (1 - ambient) * color.
+    l.sun_radiance = PI * (1.0 - light.ambient) * light.color * sun_up;
+    l.ambient_top = 2.0 * light.ambient * light.sky_color;
+    l.ambient_bottom = 2.0 * light.ambient * light.ground_color;
     return l;
 }
 
@@ -106,7 +107,7 @@ fn height_fraction(p: vec3f) -> f32 {
     return (h - u.settings.z) / u.settings.w;
 }
 
-fn density(p: vec3f, hf: f32, detail: bool) -> f32 {
+fn density(p: vec3f, hf: f32, detail: f32) -> f32 {
     let coverage = u.settings.x;
     let wp = p.xz - u.wind;
     let weather = textureSampleLevel(weather_tex, noise_sampler, wp / (WEATHER_TILE * u.scale), 0.0);
@@ -123,17 +124,20 @@ fn density(p: vec3f, hf: f32, detail: bool) -> f32 {
     }
     let tile = BASE_TILE * u.scale;
     let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile, hf * u.settings.w / tile, wp.y / tile), 0.0);
-    let low = b.g * 0.625 + b.b * 0.25 + b.a * 0.125;
+    // Far away a quarter-resolution texel spans more than the fine octaves:
+    // fade them to their mean so rows do not alias.
+    let lod = 1.0 - smoothstep(1500.0, 7000.0, distance(p, u.eye));
+    let low = b.g * 0.625 + mix(0.17, b.b * 0.25 + b.a * 0.125, lod);
     var shape = clamp(remap(b.r, -(1.0 - low), 1.0, 0.0, 1.0), 0.0, 1.0) * grad;
     // Fuller where the weather says so; thin fringes elsewhere.
     shape = clamp(remap(shape, mix(0.75, 0.2, cov), 1.0, 0.0, 1.0), 0.0, 1.0);
-    if (detail && shape > 0.0) {
+    if (detail > 0.0 && shape > 0.0) {
         let dt = DETAIL_TILE * u.scale;
         let d = textureSampleLevel(detail_tex, noise_sampler, vec3f(wp.x / dt, hf * u.settings.w / dt, wp.y / dt), 0.0);
         let fbm = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
         // Wispy at the base, billowy at the top.
         let erode = mix(fbm, 1.0 - fbm, clamp(hf * 3.0, 0.0, 1.0));
-        shape = clamp(remap(shape, erode * 0.35, 1.0, 0.0, 1.0), 0.0, 1.0);
+        shape = clamp(remap(shape, erode * 0.35 * detail * lod, 1.0, 0.0, 1.0), 0.0, 1.0);
     }
     return shape * u.settings.y;
 }
@@ -160,7 +164,7 @@ fn sun_scatter(od: f32, cos_t: f32) -> f32 {
         sum += a * phase(cos_t, b) * exp(-od * c);
         a *= 0.5;
         b *= 0.5;
-        c *= 0.5;
+        c *= 0.3;
     }
     return sum;
 }
@@ -178,7 +182,7 @@ fn light_optical_depth(p: vec3f, sun_dir: vec3f) -> f32 {
         let q = p + sun_dir * (t + len * 0.5);
         let hf = height_fraction(q);
         if (hf > 0.0 && hf < 1.0) {
-            od += density(q, hf, false) * EXTINCTION * len;
+            od += density(q, hf, 0.0) * EXTINCTION * len;
         }
         t += len;
     }
@@ -241,8 +245,16 @@ fn shell_interval(ro: vec3f, rd: vec3f) -> vec2f {
     return vec2f(enter, leave);
 }
 
+// White-ish per-texel jitter (interleaved gradient noise left visible bands
+// at this resolution).
 fn ign(px: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715))));
+    var v = vec3u(vec2u(floor(px)), u.frame % 64u) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> vec3u(16u);
+    v.x += v.y * v.z;
+    return f32(v.x >> 8u) / 16777216.0;
 }
 
 struct VsOut {
@@ -280,7 +292,7 @@ fn march(ro: vec3f, rd: vec3f, px: vec2f) -> Marched {
     let cos_t = dot(rd, l.sun_dir);
     let steps = max(u.steps, 1u);
     let dt = len / f32(steps);
-    var t = t0 + dt * ign(px + 5.588238 * f32(u.frame % 64u));
+    var t = t0 + dt * ign(px);
     var trans = 1.0;
     var radiance = vec3f(0.0);
     var dist_sum = 0.0;
@@ -292,7 +304,7 @@ fn march(ro: vec3f, rd: vec3f, px: vec2f) -> Marched {
         }
         let p = ro + rd * t;
         let hf = height_fraction(p);
-        let d = select(0.0, density(p, hf, true), hf > 0.0 && hf < 1.0);
+        let d = select(0.0, density(p, hf, 1.0), hf > 0.0 && hf < 1.0);
         if (d < 0.002) {
             // Empty space: step on faster.
             t += dt * 2.0;
@@ -313,7 +325,7 @@ fn march(ro: vec3f, rd: vec3f, px: vec2f) -> Marched {
     }
 
     // Far clouds melt into the sky colour of their direction.
-    let haze = smoothstep(40000.0, 140000.0, t0);
+    let haze = smoothstep(18000.0, 80000.0, t0);
     radiance *= 1.0 - haze;
     trans = mix(trans, 1.0, haze);
     out.color = vec4f(min(radiance, vec3f(60000.0)), clamp(trans, 0.0, 1.0));
@@ -341,14 +353,13 @@ fn update_slot(texel: vec2u, block: u32) -> u32 {
 // Whether the prepass saw geometry over this texel and the ones around it
 // (the upsample reads a 3 x 3 neighbourhood): the sky shows none of it.
 fn covered(texel: vec2i) -> bool {
-    let last = vec2i(textureDimensions(depth_tex)) - vec2i(1);
-    if (textureLoad(depth_tex, clamp(texel * 4 + vec2i(2), vec2i(0), last), 0) >= 1.0) {
-        return false;
-    }
-    for (var y = -4; y < 8; y++) {
-        for (var x = -4; x < 8; x++) {
-            let p = clamp(texel * 4 + vec2i(x, y), vec2i(0), last);
-            if (textureLoad(depth_tex, p, 0) >= 1.0) {
+    // 2 x 2 gathers over the 12 x 12 pixels around the texel's 4 x 4 block.
+    let dims = vec2f(textureDimensions(depth_tex));
+    let base = vec2f(texel * 4 - vec2i(4));
+    for (var y = 0; y < 6; y++) {
+        for (var x = 0; x < 6; x++) {
+            let uv = (base + vec2f(f32(x), f32(y)) * 2.0 + 1.0) / dims;
+            if (any(textureGather(depth_tex, history_sampler, uv) >= vec4f(1.0))) {
                 return false;
             }
         }
@@ -398,7 +409,7 @@ fn fs_march(in: VsOut) -> FsOut {
         return out;
     }
     let m = march(u.eye, rd, in.clip_pos.xy);
-    out.color = select(m.color, mix(history, m.color, 0.25), have);
+    out.color = select(m.color, mix(history, m.color, 0.05), have);
     out.dist = m.dist;
     return out;
 }

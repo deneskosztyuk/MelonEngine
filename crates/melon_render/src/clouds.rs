@@ -21,9 +21,9 @@ const BASE_SIZE: u32 = 128;
 const DETAIL_SIZE: u32 = 32;
 const WEATHER_SIZE: u32 = 512;
 /// The weather noise tile in metres at scale 1 (clouds.wgsl `WEATHER_TILE`).
-/// The wind offset wraps by it times the scale; the base (4096 m) and detail
-/// (512 m) tiles divide it, so every layer wraps seamlessly.
-const WEATHER_TILE_M: f64 = 16384.0;
+/// The wind offset wraps by it times the scale; the base (2048 m) and detail
+/// (256 m) tiles divide it, so every layer wraps seamlessly.
+const WEATHER_TILE_M: f64 = 8192.0;
 /// Planet radius in metres (clouds.wgsl: the shell's curvature).
 const PLANET_RADIUS: f32 = 6_360_000.0;
 
