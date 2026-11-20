@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 mod cascades;
+mod clouds;
 mod extract;
 mod fbx;
 #[cfg(test)]
@@ -1086,6 +1087,8 @@ pub struct SceneRenderer {
     surface_format: wgpu::TextureFormat,
     /// Group 0 layout (also built into the MSAA pipelines later).
     frame_layout: wgpu::BindGroupLayout,
+    /// Volumetric clouds: noise, march pass, sky composite groups.
+    clouds: clouds::Clouds,
     /// Sample counts the adapter renders every 3D pass format at.
     msaa_counts: Vec<u32>,
     /// Sample count of the 3D pass now (`set_msaa`).
@@ -1762,6 +1765,11 @@ impl Renderer {
             target,
             (gi_mode == melon_core::GiMode::Ssgi).then_some(quality.ssgi_resolution),
         );
+        let cloud_params = clouds::cloud_params(quality.clouds)
+            .filter(|_| main && frame.environment.clouds.coverage > 0.0);
+        if main {
+            scene.match_cloud_view(target, cloud_params.is_some());
+        }
         let target = &*target;
         scene.update_camera(frame.view_proj, frame.eye);
         scene.update_environment(&frame.environment);
@@ -2144,6 +2152,15 @@ impl Renderer {
             },
         );
         mark(encoder, timer, timings::Mark::Gi);
+        let clouds_on = match (&target.clouds, cloud_params) {
+            (Some(view), Some(params)) => {
+                scene.clouds.update(view, frame, params);
+                scene.clouds.render(encoder, &scene.frame_bind_group, view);
+                true
+            }
+            _ => false,
+        };
+        mark(encoder, timer, timings::Mark::Clouds);
         let lighting = if ao_on {
             &target.lighting.with_ao
         } else {
@@ -2187,7 +2204,7 @@ impl Renderer {
                     scene.draw_meshes_variant(&mut pass, group, lighting, variant);
                 }
             }
-            scene.draw_sky(&mut pass);
+            scene.draw_sky(&mut pass, target.clouds.as_ref().filter(|_| main));
             if !blend_calls.is_empty() {
                 scene.draw_meshes_variant(&mut pass, &blend_calls, lighting, Variant::Blend);
             }
@@ -2226,6 +2243,7 @@ impl Renderer {
                     ao: ao_on,
                     prepass_for_gi: ssgi_on && !ao_on,
                     gi: gi_mode != melon_core::GiMode::Off,
+                    clouds: clouds_on,
                     bloom: bloom_on && target.bloom.is_some(),
                 },
             );
@@ -2694,11 +2712,13 @@ impl SceneRenderer {
         let (instance_buffer, instance_bind_group) =
             create_instance_buffer(&device, &model_layout, INITIAL_INSTANCE_CAPACITY);
 
+        let clouds = clouds::Clouds::new(&device, &queue, &frame_layout);
         let mut scene = Self {
             device,
             queue,
             surface_format,
             frame_layout,
+            clouds,
             msaa_counts,
             msaa: 0,
             msaa_pipelines: Default::default(),
@@ -3010,7 +3030,12 @@ impl SceneRenderer {
             use melon_core::GiMode::{Ddgi, Off, Ssgi};
             *slot = Some(MsaaPipelines {
                 mesh: [mesh(Off), mesh(Ssgi), mesh(Ddgi)],
-                sky: Renderer::build_sky_pipeline(&self.device, &self.frame_layout, samples),
+                sky: Renderer::build_sky_pipeline(
+                    &self.device,
+                    &self.frame_layout,
+                    &self.clouds.composite_layout,
+                    samples,
+                ),
                 world_lines: Renderer::build_world_line_pipeline(
                     &self.device,
                     &self.frame_layout,
@@ -3069,6 +3094,21 @@ impl SceneRenderer {
             }),
         };
         target.lighting = self.view_lighting(&target.ssao, gi);
+    }
+
+    /// Creates `target`'s cloud view while it runs clouds and drops it
+    /// when it stops (history and all).
+    fn match_cloud_view(&mut self, target: &mut ViewportTarget, on: bool) {
+        match (on, target.clouds.is_some()) {
+            (true, false) => {
+                target.clouds = Some(
+                    self.clouds
+                        .create_view(target.size.width, target.size.height),
+                );
+            }
+            (false, true) => target.clouds = None,
+            _ => {}
+        }
     }
 
     /// A view's group 3 with its AO and with white AO, over `gi`.
@@ -3613,13 +3653,14 @@ impl Renderer {
     fn build_sky_pipeline(
         device: &wgpu::Device,
         frame_layout: &wgpu::BindGroupLayout,
+        cloud_layout: &wgpu::BindGroupLayout,
         samples: u32,
     ) -> wgpu::RenderPipeline {
         let shader =
             device.create_shader_module(wgpu::include_wgsl!("../../../assets/shaders/sky.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sky pipeline layout"),
-            bind_group_layouts: &[Some(frame_layout)],
+            bind_group_layouts: &[Some(frame_layout), Some(cloud_layout)],
             immediate_size: 0,
         });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -5380,9 +5421,11 @@ impl SceneRenderer {
 
     /// Sky into the 3D pass, after the meshes and before the world lines
     /// (lines write no depth, so the sky would cover them).
-    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// `clouds` is the view's cloud result (none: the sky alone).
+    fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, clouds: Option<&clouds::CloudView>) {
         pass.set_pipeline(&self.pipelines().sky);
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(1, self.clouds.composite(clouds), &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -5447,6 +5490,9 @@ pub struct ViewportTarget {
     /// `None` when the view is too small for one bloom level.
     bloom: Option<BloomTargets>,
     lighting: ViewLighting,
+    /// The cloud target and its state; exists only while the view runs
+    /// clouds (`match_cloud_view`).
+    clouds: Option<clouds::CloudView>,
     overlay: overlay::OverlayTargets,
     size: winit::dpi::PhysicalSize<u32>,
 }
@@ -5538,6 +5584,7 @@ impl ViewportTarget {
             ssao,
             bloom,
             lighting,
+            clouds: None,
             overlay,
             size,
         }
@@ -5608,6 +5655,8 @@ pub struct Frame {
 
 #[cfg(test)]
 mod tests {
+    mod clouds;
+
     use super::*;
     use std::sync::Arc;
     use winit::application::ApplicationHandler;
@@ -10600,6 +10649,12 @@ mod tests {
             Box::new(check_fbx_meshes_share_textures_and_follow_their_files),
             Box::new(check_fbx_warns_once_per_model_and_texture),
             Box::new(check_fbx_import_settings_from_meta),
+            Box::new(clouds::check_zero_coverage_is_bit_identical),
+            Box::new(clouds::check_clouds_change_only_the_sky),
+            Box::new(clouds::check_quality_off_runs_no_pass),
+            Box::new(clouds::check_noise_is_built_once),
+            Box::new(clouds::check_clouds_are_finite_for_any_sun),
+            Box::new(clouds::check_thumbnail_draws_no_clouds),
         ];
 
         #[cfg(target_os = "windows")]
