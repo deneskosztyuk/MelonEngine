@@ -255,6 +255,9 @@ impl Default for CloudSettings {
 /// metres, each wrapped into `[0, period)` (so the noise must tile with
 /// `period`). Computed in f64: an f32 time loses the fraction after hours.
 pub fn wind_offset(settings: &CloudSettings, time: f64, period: f64) -> Vec2 {
+    if !(period > 0.0 && period.is_finite() && time.is_finite()) {
+        return Vec2::ZERO;
+    }
     let az = f64::from(settings.wind_direction).to_radians();
     let dist = f64::from(settings.wind_speed) * time;
     Vec2::new(
@@ -327,6 +330,14 @@ mod tests {
                 );
                 assert!((0.0..period).contains(&f64::from(g)), "{dir}: {g}");
             }
+        }
+    }
+
+    #[test]
+    fn wind_offset_is_zero_for_a_bad_period_or_time() {
+        let s = CloudSettings::default();
+        for (time, period) in [(5.0, 0.0), (5.0, -1.0), (5.0, f64::NAN), (f64::NAN, 100.0)] {
+            assert_eq!(wind_offset(&s, time, period), Vec2::ZERO);
         }
     }
 

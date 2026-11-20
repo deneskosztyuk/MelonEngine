@@ -323,13 +323,13 @@ impl EnvironmentAsset {
             sky_texture,
             sky_intensity: self.sky.texture_intensity,
             clouds: CloudSettings {
-                coverage: self.clouds.coverage.clamp(0.0, 1.0),
-                density: self.clouds.density,
-                altitude: self.clouds.altitude,
-                thickness: self.clouds.thickness,
-                scale: self.clouds.scale,
+                coverage: self.clouds.coverage.max(0.0).min(1.0),
+                density: self.clouds.density.max(0.0),
+                altitude: self.clouds.altitude.max(0.0),
+                thickness: self.clouds.thickness.max(100.0),
+                scale: self.clouds.scale.max(0.1),
                 wind_direction: self.clouds.wind_direction,
-                wind_speed: self.clouds.wind_speed,
+                wind_speed: self.clouds.wind_speed.max(0.0),
             },
         }
     }
@@ -426,6 +426,29 @@ mod tests {
         );
         a.clouds.coverage = 3.0;
         assert_eq!(a.environment(None).clouds.coverage, 1.0);
+    }
+
+    #[test]
+    fn hand_written_cloud_values_stay_in_range() {
+        let a = EnvironmentAsset::parse(
+            "(clouds: (coverage: 0.5, density: -1.0, altitude: -50.0, thickness: 0.0, scale: 0.0, wind_speed: -3.0))",
+        )
+        .unwrap();
+        let c = a.environment(None).clouds;
+        assert_eq!(
+            (c.density, c.altitude, c.thickness, c.scale, c.wind_speed),
+            (0.0, 0.0, 100.0, 0.1, 0.0)
+        );
+        let nan = EnvironmentAsset {
+            clouds: CloudsSection {
+                scale: f32::NAN,
+                thickness: f32::NAN,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let c = nan.environment(None).clouds;
+        assert!(c.scale.is_finite() && c.thickness.is_finite());
     }
 
     #[test]
