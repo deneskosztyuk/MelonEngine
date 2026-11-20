@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets::{AssetGuid, AssetServer, Handle};
 use crate::reflect::Vec3Reflect;
+use crate::resources::CloudSettings;
 use crate::{Environment, Light, Texture};
 
 /// File extension of environment assets.
@@ -149,6 +150,30 @@ pub struct BloomSection {
     pub intensity: f32,
 }
 
+/// Volumetric clouds; coverage 0 draws none.
+#[derive(Reflect, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[reflect(Default)]
+#[serde(default)]
+pub struct CloudsSection {
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.005, suffix: "", decimals: 3 })]
+    pub coverage: f32,
+    #[reflect(@EditHint { min: 0.0, max: 4.0, speed: 0.01, suffix: "", decimals: 2 })]
+    pub density: f32,
+    /// Cloud layer base height.
+    #[reflect(@EditHint { min: 0.0, max: 10000.0, speed: 10.0, suffix: " m", decimals: 0 })]
+    pub altitude: f32,
+    #[reflect(@EditHint { min: 100.0, max: 8000.0, speed: 10.0, suffix: " m", decimals: 0 })]
+    pub thickness: f32,
+    /// Size of the cloud shapes; 1 = default.
+    #[reflect(@EditHint { min: 0.1, max: 4.0, speed: 0.01, suffix: "", decimals: 2 })]
+    pub scale: f32,
+    /// Compass direction the wind blows toward, like the sun azimuth.
+    #[reflect(@EditHint { min: -180.0, max: 180.0, speed: 0.5, suffix: "°", decimals: 1 })]
+    pub wind_direction: f32,
+    #[reflect(@EditHint { min: 0.0, max: 60.0, speed: 0.1, suffix: " m/s", decimals: 1 })]
+    pub wind_speed: f32,
+}
+
 /// Everything a scene's look needs, as a file. Missing fields take today's
 /// defaults, so a hand-written file can set only what it needs.
 #[derive(Reflect, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -162,6 +187,7 @@ pub struct EnvironmentAsset {
     pub ao: AoSection,
     pub gi: GiSection,
     pub bloom: BloomSection,
+    pub clouds: CloudsSection,
 }
 
 impl Default for SunSection {
@@ -233,6 +259,21 @@ impl Default for BloomSection {
     }
 }
 
+impl Default for CloudsSection {
+    fn default() -> Self {
+        let c = CloudSettings::default();
+        Self {
+            coverage: c.coverage,
+            density: c.density,
+            altitude: c.altitude,
+            thickness: c.thickness,
+            scale: c.scale,
+            wind_direction: c.wind_direction,
+            wind_speed: c.wind_speed,
+        }
+    }
+}
+
 impl EnvironmentAsset {
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         Ok(ron::from_str(text)?)
@@ -281,6 +322,15 @@ impl EnvironmentAsset {
             gi_intensity: self.gi.intensity,
             sky_texture,
             sky_intensity: self.sky.texture_intensity,
+            clouds: CloudSettings {
+                coverage: self.clouds.coverage.clamp(0.0, 1.0),
+                density: self.clouds.density,
+                altitude: self.clouds.altitude,
+                thickness: self.clouds.thickness,
+                scale: self.clouds.scale,
+                wind_direction: self.clouds.wind_direction,
+                wind_speed: self.clouds.wind_speed,
+            },
         }
     }
 }
@@ -331,12 +381,51 @@ mod tests {
             },
             gi: GiSection { intensity: 0.7 },
             bloom: BloomSection { intensity: 0.2 },
+            clouds: CloudsSection::default(),
         };
         let dir = std::env::temp_dir().join(format!("melon_env_{}", std::process::id()));
         let file = dir.join("a.env");
         a.save(&file).unwrap();
         assert_eq!(EnvironmentAsset::read(&file).unwrap(), a);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_without_clouds_section_has_none() {
+        let a = EnvironmentAsset::parse("(fog: (density: 0.02))").unwrap();
+        assert_eq!(a.clouds, CloudsSection::default());
+        assert_eq!(a.environment(None).clouds.coverage, 0.0);
+    }
+
+    #[test]
+    fn clouds_section_round_trips_and_maps() {
+        let mut a = EnvironmentAsset {
+            clouds: CloudsSection {
+                coverage: 0.6,
+                density: 2.0,
+                altitude: 2000.0,
+                thickness: 3000.0,
+                scale: 1.5,
+                wind_direction: 45.0,
+                wind_speed: 20.0,
+            },
+            ..Default::default()
+        };
+        assert_eq!(EnvironmentAsset::parse(&a.to_ron()).unwrap(), a);
+        assert_eq!(
+            a.environment(None).clouds,
+            CloudSettings {
+                coverage: 0.6,
+                density: 2.0,
+                altitude: 2000.0,
+                thickness: 3000.0,
+                scale: 1.5,
+                wind_direction: 45.0,
+                wind_speed: 20.0,
+            }
+        );
+        a.clouds.coverage = 3.0;
+        assert_eq!(a.environment(None).clouds.coverage, 1.0);
     }
 
     #[test]

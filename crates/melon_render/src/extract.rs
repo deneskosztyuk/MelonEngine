@@ -33,6 +33,8 @@ pub struct FrameData {
     pub overrides: HashMap<usize, Vec<Option<Handle<Material>>>>,
     /// Every point and spot light, in world space.
     pub lights: Vec<LocalLight>,
+    /// Wall-clock seconds (`Time::real_seconds`); drives cloud wind.
+    pub time: f64,
 }
 
 /// Blend fixed-step entities while Playing and Paused (alpha is frozen while
@@ -270,6 +272,7 @@ pub fn extract(world: &mut World) -> FrameData {
         models,
         overrides,
         lights,
+        time: world.get_resource::<Time>().map_or(0.0, |t| t.real_seconds),
     }
 }
 
@@ -597,6 +600,17 @@ mod tests {
         let low = RenderQuality::preset(melon_core::QualityPreset::Low);
         world.insert_resource(low);
         assert_eq!(extract(&mut world).quality, low);
+    }
+
+    #[test]
+    fn frame_data_carries_time() {
+        let mut world = World::new();
+        assert_eq!(extract(&mut world).time, 0.0);
+        world.insert_resource(Time {
+            real_seconds: 123.5,
+            ..Default::default()
+        });
+        assert_eq!(extract(&mut world).time, 123.5);
     }
 
     #[test]

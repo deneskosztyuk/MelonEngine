@@ -6154,6 +6154,7 @@ mod tests {
             models,
             overrides: Default::default(),
             lights: Default::default(),
+            time: 0.0,
         };
         let mut encoder = r
             .device()
@@ -6257,6 +6258,7 @@ mod tests {
                 models: models.to_vec(),
                 overrides: Default::default(),
                 lights: Default::default(),
+                time: 0.0,
             };
             let mut encoder = r
                 .device()
@@ -6305,6 +6307,7 @@ mod tests {
                 models: models.to_vec(),
                 overrides: Default::default(),
                 lights: Default::default(),
+                time: 0.0,
             };
             let mut encoder = r
                 .device()
@@ -6700,6 +6703,7 @@ mod tests {
             },
             overrides: Default::default(),
             lights: Default::default(),
+            time: 0.0,
         };
         let mut target =
             renderer.create_viewport_target(winit::dpi::PhysicalSize::new(size.0, size.1));
@@ -6896,6 +6900,7 @@ mod tests {
             models: models.clone(),
             overrides: Default::default(),
             lights: Default::default(),
+            time: 0.0,
         };
         let reset = frame(melon_core::RenderQuality {
             gi_mode: GiMode::Off,
@@ -8313,6 +8318,7 @@ mod tests {
                 models: models.clone(),
                 overrides: Default::default(),
                 lights: lights.clone(),
+                time: 0.0,
             };
             let mut encoder = r
                 .device()
@@ -8536,6 +8542,7 @@ mod tests {
                     models: models.clone(),
                     overrides: Default::default(),
                     lights: Default::default(),
+                    time: 0.0,
                 };
                 let mut encoder = r
                     .device()
@@ -10099,6 +10106,7 @@ mod tests {
                         models,
                         overrides: Default::default(),
                         lights: Default::default(),
+                        time: 0.0,
                     };
                     let mut encoder = renderer
                         .device()

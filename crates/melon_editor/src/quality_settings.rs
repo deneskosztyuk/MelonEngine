@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use bevy_ecs::world::World;
 use egui::{Align, Layout, RichText, vec2};
-use melon_core::quality::{self, GiMode, PresentPreference, SsgiResolution};
+use melon_core::quality::{self, CloudQuality, GiMode, PresentPreference, SsgiResolution};
 use melon_core::{QualityPreset, QualitySetting, RenderQuality, RenderTimings};
 
 use crate::{StatusKind, theme};
@@ -43,7 +43,14 @@ const GROUPS: [(&str, &[QualitySetting]); 4] = [
             QualitySetting::LocalShadowSize,
         ],
     ),
-    ("Image", &[QualitySetting::Msaa, QualitySetting::Bloom]),
+    (
+        "Image",
+        &[
+            QualitySetting::Msaa,
+            QualitySetting::Bloom,
+            QualitySetting::Clouds,
+        ],
+    ),
     ("Display", &[QualitySetting::Present]),
 ];
 
@@ -423,6 +430,7 @@ fn name(setting: QualitySetting) -> &'static str {
         QualitySetting::ShadowDistance => "Sun shadow distance",
         QualitySetting::ShadowedLights => "Shadowed lights",
         QualitySetting::LocalShadowSize => "Light shadow atlas",
+        QualitySetting::Clouds => "Clouds",
     }
 }
 
@@ -439,11 +447,18 @@ fn options(setting: QualitySetting) -> &'static [&'static str] {
         QualitySetting::ShadowDistance => &["40 m", "60 m", "100 m", "200 m"],
         QualitySetting::ShadowedLights => &["Off", "2", "4", "8", "16"],
         QualitySetting::LocalShadowSize => &["1024", "2048", "4096"],
+        QualitySetting::Clouds => &["Off", "Low", "Medium", "High"],
     }
 }
 
 const GI_MODES: [GiMode; 3] = [GiMode::Off, GiMode::Ssgi, GiMode::Ddgi];
 const SSGI_RESOLUTIONS: [SsgiResolution; 2] = [SsgiResolution::Half, SsgiResolution::Quarter];
+const CLOUD_LEVELS: [CloudQuality; 4] = [
+    CloudQuality::Off,
+    CloudQuality::Low,
+    CloudQuality::Medium,
+    CloudQuality::High,
+];
 const PRESENTS: [PresentPreference; 2] =
     [PresentPreference::Vsync, PresentPreference::MailboxCapped];
 
@@ -477,6 +492,7 @@ fn selected(q: &RenderQuality, setting: QualitySetting) -> usize {
         QualitySetting::LocalShadowSize => pos(quality::LOCAL_SHADOW_SIZES
             .iter()
             .position(|&v| v == q.local_shadow_size)),
+        QualitySetting::Clouds => pos(CLOUD_LEVELS.iter().position(|&c| c == q.clouds)),
     }
 }
 
@@ -498,6 +514,7 @@ fn select(q: &mut RenderQuality, setting: QualitySetting, index: usize) {
             q.shadowed_lights = quality::SHADOWED_LIGHTS_OPTIONS[index]
         }
         QualitySetting::LocalShadowSize => q.local_shadow_size = quality::LOCAL_SHADOW_SIZES[index],
+        QualitySetting::Clouds => q.clouds = CLOUD_LEVELS[index],
     }
 }
 
@@ -508,6 +525,7 @@ fn enabled(q: &RenderQuality, setting: QualitySetting) -> bool {
         QualitySetting::SsgiResolution => q.gi_mode == GiMode::Ssgi,
         QualitySetting::Ao => q.ao,
         QualitySetting::Bloom => q.bloom,
+        QualitySetting::Clouds => q.clouds != CloudQuality::Off,
         QualitySetting::ShadowedLights | QualitySetting::LocalShadowSize => q.shadowed_lights > 0,
         _ => true,
     }
@@ -520,6 +538,7 @@ fn cost(t: &RenderTimings, setting: QualitySetting) -> Option<f32> {
         QualitySetting::ShadowMap => t.shadows,
         QualitySetting::Msaa => t.aa,
         QualitySetting::Bloom => t.bloom,
+        QualitySetting::Clouds => t.clouds,
         // The light and cascade settings fall under the shadows pass, which
         // the shadow map row already shows.
         QualitySetting::Present
@@ -539,6 +558,7 @@ fn pass_color(setting: QualitySetting) -> Option<egui::Color32> {
         QualitySetting::ShadowMap => Some(PASS_SHADOWS),
         QualitySetting::Msaa => Some(PASS_AA),
         QualitySetting::Bloom => Some(PASS_BLOOM),
+        QualitySetting::Clouds => Some(PASS_CLOUDS),
         QualitySetting::Present
         | QualitySetting::MaxLights
         | QualitySetting::Cascades

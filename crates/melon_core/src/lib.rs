@@ -72,14 +72,16 @@ pub use physics_settings::{LAYER_COUNT, PhysicsSettings};
 pub use player::{PlayerSettings, WindowMode};
 pub use plugin::{App, Plugin, abi_fingerprint};
 pub use quality::{
-    GiMode, PresentPreference, QualityPreset, QualitySetting, RenderQuality, RenderTimings,
-    SsgiResolution,
+    CloudQuality, GiMode, PresentPreference, QualityPreset, QualitySetting, RenderQuality,
+    RenderTimings, SsgiResolution,
 };
 pub use reflect::{
     ComponentInfo, QuatReflect, ReflectVariantDefaults, RegistryGeneration, VariantDefaults,
     Vec2Reflect, Vec3Reflect, Vec4Reflect, display_name, registered_components,
 };
-pub use resources::{Camera, Environment, Light, NameCounter, SimulationState, Time};
+pub use resources::{
+    Camera, CloudSettings, Environment, Light, NameCounter, SimulationState, Time, wind_offset,
+};
 pub use scene::{KeepOnSceneLoad, SceneRequests};
 pub use stages::{FixedPostUpdate, FixedUpdate, PhysicsStep, PostUpdate, PreUpdate, Update};
 pub use world_environment::{EnvironmentPreview, WorldEnvironment};
@@ -308,6 +310,7 @@ impl Core {
             .unwrap_or_default();
 
         if let Some(mut time) = self.world.get_resource_mut::<Time>() {
+            time.real_seconds += f64::from(time.delta_seconds);
             match state {
                 SimulationState::Playing => {
                     time.elapsed_seconds += time.delta_seconds;
@@ -381,6 +384,21 @@ mod tests {
         assert_eq!(core.world.get_resource::<FrameCounter>().unwrap().frame, 1);
         core.update();
         assert_eq!(core.world.get_resource::<FrameCounter>().unwrap().frame, 2);
+    }
+
+    #[test]
+    fn real_seconds_advance_in_every_state() {
+        for state in [
+            SimulationState::Editing,
+            SimulationState::Playing,
+            SimulationState::Paused,
+        ] {
+            let mut core = Core::new();
+            core.world.insert_resource(state);
+            run_frames(&mut core, 0.2, 4);
+            let t = core.world.resource::<Time>().real_seconds;
+            assert!((t - 0.8).abs() < 1e-6, "{state:?}: {t}");
+        }
     }
 
     #[test]

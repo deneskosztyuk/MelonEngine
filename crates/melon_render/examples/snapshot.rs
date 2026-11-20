@@ -541,6 +541,7 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
         models: review_scene(&mut server),
         overrides: Default::default(),
         lights: Default::default(),
+        time: 0.0,
     };
     if let Some(path) = &scene {
         // The scene's entities, lights, material overrides and WorldEnvironment

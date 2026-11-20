@@ -181,6 +181,7 @@ impl GpuTimer {
             shadows,
             aa,
             bloom,
+            clouds: None,
             total,
             budget_ms: None,
             msaa: None,

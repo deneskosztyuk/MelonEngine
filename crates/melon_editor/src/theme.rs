@@ -47,6 +47,7 @@ pub mod colors {
     pub const PASS_SHADOWS: Color32 = Color32::from_rgb(0x88, 0x87, 0x80);
     pub const PASS_AA: Color32 = Color32::from_rgb(0x37, 0x8a, 0xdd);
     pub const PASS_BLOOM: Color32 = Color32::from_rgb(0xef, 0x9f, 0x27);
+    pub const PASS_CLOUDS: Color32 = Color32::from_rgb(0xd0, 0x6a, 0x8c);
 }
 
 /// Size tokens, in points.
