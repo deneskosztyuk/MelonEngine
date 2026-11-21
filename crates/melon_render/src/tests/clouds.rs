@@ -403,6 +403,60 @@ pub(super) fn check_static_camera_converges_to_the_full_march(
     Ok(())
 }
 
+/// A still camera and still wind: the sky must not shimmer. After the history
+/// converged (8 rounds of marches, so the running mean reached its floor), the change of cloud pixels from one frame to the next stays
+/// under mean 0.5 / p99 3 / max 16 (sRGB 0-255, over the colour channels);
+/// every pixel marches again every block^2 frames, so the check runs two
+/// full rounds at each quality.
+pub(super) fn check_still_sky_does_not_shimmer(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(7900);
+    let wind_free = |coverage| {
+        let mut env = clouds_env(coverage);
+        env.clouds.wind_speed = 0.0;
+        env
+    };
+    for (quality, block) in [
+        (CloudQuality::Low, 8),
+        (CloudQuality::Medium, 4),
+        (CloudQuality::High, 4),
+    ] {
+        let round = block * block;
+        let frame = |coverage| frame_of(&[], sun(30.0), wind_free(coverage), quality);
+        let warm: Vec<_> = (0..round * 8).map(|_| frame(0.8)).collect();
+        let mut target = fresh_target(r);
+        let mut prev = render(r, &mut server, &mut target, &warm);
+        let mut bare_target = fresh_target(r);
+        let bare = render(r, &mut server, &mut bare_target, &[frame(0.0)]);
+        let mut diffs = Vec::new();
+        for _ in 0..round * 2 {
+            let now = render(r, &mut server, &mut target, &[frame(0.8)]);
+            for ((a, b), c) in prev.chunks(4).zip(now.chunks(4)).zip(bare.chunks(4)) {
+                // Pixels with cloud on them.
+                if (0..3).any(|i| b[i].abs_diff(c[i]) > 2) {
+                    diffs.extend((0..3).map(|i| u32::from(a[i].abs_diff(b[i]))));
+                }
+            }
+            prev = now;
+        }
+        if diffs.len() < 3000 {
+            return Err(format!(
+                "still_sky: {quality:?}: only {} cloud values",
+                diffs.len()
+            ));
+        }
+        diffs.sort_unstable();
+        let mean = diffs.iter().sum::<u32>() as f32 / diffs.len() as f32;
+        let p99 = diffs[diffs.len() * 99 / 100];
+        let max = diffs[diffs.len() - 1];
+        if mean >= 0.5 || p99 >= 3 || max >= 16 {
+            return Err(format!(
+                "still_sky: {quality:?}: mean {mean}, p99 {p99}, max {max}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_camera_cut_resets_the_history(r: &mut Renderer) -> Result<(), String> {
     let mut server = server_at(7700);
     let models = slab(&mut server);

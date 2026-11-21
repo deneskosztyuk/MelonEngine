@@ -38,7 +38,7 @@ struct CloudUniform {
     // coverage, density, base altitude (m), thickness (m)
     settings: vec4f,
     // cloud type (0 stratus .. 1 cumulus), sub-pixel jitter (x, y) of this
-    // frame in pixels, unused.
+    // frame in pixels (unused by the march), unused.
     look: vec4f,
     // Wind offset in metres (x, z), shape scale, frame index.
     wind: vec2f,
@@ -85,8 +85,10 @@ const MAX_MARCH: f32 = 24000.0;
 // Clouds fade into the sky between these distances; past the end they are gone.
 const HAZE_START: f32 = 18000.0;
 const HAZE_END: f32 = 80000.0;
-// Share of a marched pixel's result in its history.
-const HISTORY_BLEND: f32 = 0.3;
+// Smallest share of a marched pixel's result in its history: the pixel's n-th
+// march since a reset weighs 1 / n (a running mean of its jittered samples,
+// so a still sky converges fast and then stops shimmering), down to this.
+const HISTORY_BLEND: f32 = 0.15;
 
 struct CloudLight {
     sun_dir: vec3f,
@@ -485,6 +487,50 @@ fn covered(px: vec2i) -> bool {
     return true;
 }
 
+// Catmull-Rom resample of the history in 5 bilinear taps: a plain bilinear
+// read blurs a little more every frame a pixel is only reprojected.
+fn sample_history(uv: vec2f) -> vec4f {
+    let dims = u.size;
+    let pos = uv * dims;
+    let c = floor(pos - 0.5) + 0.5;
+    let f = pos - c;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let t0 = (c - 1.0) / dims;
+    let t12 = (c + w2 / w12) / dims;
+    let t3 = (c + 2.0) / dims;
+    var sum = textureSampleLevel(prev_tex, history_sampler, vec2f(t12.x, t0.y), 0.0) * (w12.x * w0.y)
+        + textureSampleLevel(prev_tex, history_sampler, vec2f(t0.x, t12.y), 0.0) * (w0.x * w12.y)
+        + textureSampleLevel(prev_tex, history_sampler, t12, 0.0) * (w12.x * w12.y)
+        + textureSampleLevel(prev_tex, history_sampler, vec2f(t3.x, t12.y), 0.0) * (w3.x * w12.y)
+        + textureSampleLevel(prev_tex, history_sampler, vec2f(t12.x, t3.y), 0.0) * (w12.x * w3.y);
+    // The four corner taps are dropped: renormalise.
+    sum = max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec4f(0.0));
+    return vec4f(sum.rgb, min(sum.a, 1.0));
+}
+
+// A fresh march result limited to the range of the history around where the
+// pixel was last frame (3 x 3 texels, TAA's neighbourhood clamp, in the
+// history's own space): the one marched pixel among a block of reprojected
+// ones cannot pop out of its surroundings.
+fn clamp_to_history(m: vec4f, uv: vec2f) -> vec4f {
+    let centre = vec2i(uv * u.size);
+    let hi_corner = vec2i(u.size) - vec2i(1);
+    var lo = vec4f(1.0e9);
+    var hi = vec4f(-1.0e9);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let h = textureLoad(prev_tex, clamp(centre + vec2i(x, y), vec2i(0), hi_corner), 0);
+            lo = min(lo, h);
+            hi = max(hi, h);
+        }
+    }
+    return clamp(m, lo, hi);
+}
+
 fn ray_dir(pix: vec2f) -> vec3f {
     let ndc = vec2f(pix.x / u.size.x * 2.0 - 1.0, 1.0 - pix.y / u.size.y * 2.0);
     return normalize((u.dir_from_ndc * vec4f(ndc, 1.0, 0.0)).xyz);
@@ -510,6 +556,7 @@ fn fs_march(in: VsOut) -> FsOut {
     // Where the point this pixel showed last frame was on screen.
     var have = false;
     var history = vec4f(0.0, 0.0, 0.0, 1.0);
+    var prev_uv = vec2f(0.0);
     var dist = 0.0;
     if (u.history_valid != 0u) {
         dist = textureLoad(prev_dist, px, 0).r;
@@ -517,7 +564,8 @@ fn fs_march(in: VsOut) -> FsOut {
         if (dist >= 0.0 && clip.w > 0.0) {
             let puv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
             if (all(puv >= vec2f(0.0)) && all(puv < vec2f(1.0))) {
-                history = textureSampleLevel(prev_tex, history_sampler, puv, 0.0);
+                history = sample_history(puv);
+                prev_uv = puv;
                 have = true;
             }
         }
@@ -544,7 +592,11 @@ fn fs_march(in: VsOut) -> FsOut {
     let m = march_sky(u.eye, ray_dir(in.clip_pos.xy), pixel_jitter(vec2u(px)));
     // A pixel's first turn since a reset replaces its filled-in value.
     let blend = have && u.frame >= u.block * u.block;
-    out.color = select(m.color, mix(history, m.color, HISTORY_BLEND), blend);
+    var fresh = m.color;
+    if (blend) {
+        fresh = clamp_to_history(fresh, prev_uv);
+    }
+    out.color = select(m.color, mix(history, fresh, max(1.0 / f32(u.frame / (u.block * u.block) + 1u), HISTORY_BLEND)), blend);
     out.dist = m.dist;
     return out;
 }

@@ -28,6 +28,12 @@
 // frame / 60 s, so the wind moves them through the timed frames).
 // --pan <degrees> turns the camera that much around +Y every timed frame
 // (temporal effects such as SSGI history see a moving camera).
+// --wind <m/s> overrides the clouds' wind speed (0 = no drift);
+// --sky-only draws no models or lights (the sky alone);
+// --stability <N> after the timed frames renders N more frames and prints the
+// mean / p99 / max absolute frame-to-frame change of the sRGB image (0-255,
+// still camera; with --pan the camera keeps turning and the error against a
+// converged fresh render of each pose is printed instead).
 // After the timed frames it also prints the GPU pass timings (`RenderTimings`).
 
 use std::sync::Arc;
@@ -319,6 +325,81 @@ fn render_and_wait(
     Ok(stats)
 }
 
+/// The display image of `target` as tightly packed bytes.
+fn read_color(renderer: &Renderer, target: &melon_render::ViewportTarget) -> Result<Vec<u8>> {
+    let device = renderer.device();
+    let texture = target.color_texture_handle();
+    let size = texture.size();
+    let row = size.width * 4;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("stability readback"),
+        size: u64::from(padded * size.height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("stability copy"),
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        size,
+    );
+    renderer.queue().submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |res| {
+        let _ = tx.send(res);
+    });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    let mut pixels = unpad_rows(&buffer.get_mapped_range(..), padded as usize, row as usize);
+    if texture.format() == wgpu::TextureFormat::Bgra8UnormSrgb {
+        pixels.chunks_mut(4).for_each(|p| p.swap(0, 2));
+    }
+    Ok(pixels)
+}
+
+/// Histogram of |a - b| over the colour channels.
+fn diff_histogram(a: &[u8], b: &[u8], mask: &[bool], hist: &mut [u64; 256]) {
+    for ((x, y), m) in a.chunks(4).zip(b.chunks(4)).zip(mask) {
+        if *m {
+            for c in 0..3 {
+                hist[usize::from(x[c].abs_diff(y[c]))] += 1;
+            }
+        }
+    }
+}
+
+/// (mean, p99, max) of a difference histogram.
+fn hist_stats(hist: &[u64; 256]) -> (f64, usize, usize) {
+    let total: u64 = hist.iter().sum();
+    let mean = hist
+        .iter()
+        .enumerate()
+        .map(|(v, n)| v as f64 * *n as f64)
+        .sum::<f64>()
+        / total.max(1) as f64;
+    let mut run = 0;
+    let mut p99 = 0;
+    for (v, n) in hist.iter().enumerate() {
+        run += n;
+        if run * 100 >= total * 99 {
+            p99 = v;
+            break;
+        }
+    }
+    let max = hist.iter().rposition(|n| *n > 0).unwrap_or(0);
+    (mean, p99, max)
+}
+
 /// Debug offset for `--no-shadow`: far outside the shadow box around the origin.
 const NO_SHADOW_OFFSET: Vec3 = Vec3::new(200.0, 0.0, 0.0);
 
@@ -457,9 +538,14 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     let mut pan = None;
     let mut clouds = None;
     let mut coverage = None;
+    let mut wind = None;
+    let mut stability = None;
     let mut args = flags.iter();
     while let Some(flag) = args.next() {
-        const FLAGS: [&str; 21] = [
+        const FLAGS: [&str; 24] = [
+            "--wind",
+            "--sky-only",
+            "--stability",
             "--clouds",
             "--cloud-coverage",
             "--hdr-stats",
@@ -501,6 +587,20 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
                     args.next()
                         .and_then(|t| t.parse::<f32>().ok())
                         .context("--pan needs degrees per frame, for example 2")?,
+                )
+            }
+            "--wind" => {
+                wind = Some(
+                    args.next()
+                        .and_then(|t| t.parse::<f32>().ok())
+                        .context("--wind needs metres per second, for example 0")?,
+                )
+            }
+            "--stability" => {
+                stability = Some(
+                    args.next()
+                        .and_then(|t| t.parse::<u32>().ok())
+                        .context("--stability needs a frame count, for example 30")?,
                 )
             }
             "--fog" => {
@@ -615,6 +715,13 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     if let Some(c) = coverage {
         frame.environment.clouds.coverage = c;
     }
+    if let Some(w) = wind {
+        frame.environment.clouds.wind_speed = w;
+    }
+    if has("--sky-only") {
+        frame.models.clear();
+        frame.lights.clear();
+    }
     for (matrix, _) in &mut frame.models {
         *matrix = Mat4::from_translation(offset) * *matrix;
     }
@@ -644,6 +751,86 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     println!("{view}: {stats:?}");
     println!("{view}: {quality:?}, MSAA {}x", target.sample_count());
     println!("{view}: GPU {:?}", renderer.timings());
+
+    if let Some(n) = stability {
+        // The cloud history converges over 8 rounds of 64 frames (Low).
+        for i in 0..520 {
+            frame.time = f64::from(TIMED_FRAMES + i) / 60.0;
+            render_and_wait(&mut renderer, &frame, &mut server, &mut target)?;
+        }
+        let mut hist = [0u64; 256];
+        let mut prev = read_color(&renderer, &target)?;
+        // Cloud pixels: where the image differs from the same view without clouds.
+        let coverage_kept = frame.environment.clouds.coverage;
+        frame.environment.clouds.coverage = 0.0;
+        let mut bare_target =
+            renderer.create_viewport_target(winit::dpi::PhysicalSize::new(width, height));
+        for _ in 0..3 {
+            render_and_wait(&mut renderer, &frame, &mut server, &mut bare_target)?;
+        }
+        let bare = read_color(&renderer, &bare_target)?;
+        frame.environment.clouds.coverage = coverage_kept;
+        let mask: Vec<bool> = prev
+            .chunks(4)
+            .zip(bare.chunks(4))
+            .map(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2))
+            .collect();
+        let covered = mask.iter().filter(|m| **m).count();
+        println!("{view}: cloud pixels {covered} of {}", mask.len());
+        let mut ref_target = None;
+        for i in 1..=n {
+            frame.time = f64::from(TIMED_FRAMES + 520 + i) / 60.0;
+            if let Some(degrees) = pan {
+                let turn = Quat::from_rotation_y(degrees.to_radians());
+                camera.center = camera.eye + turn * (camera.center - camera.eye);
+                frame.view_proj = camera.view_proj();
+                frame.eye = camera.eye;
+            }
+            render_and_wait(&mut renderer, &frame, &mut server, &mut target)?;
+            let now = read_color(&renderer, &target)?;
+            if pan.is_some() {
+                // A fresh view converged on this pose and time is the reference.
+                let r = ref_target.insert(
+                    renderer.create_viewport_target(winit::dpi::PhysicalSize::new(width, height)),
+                );
+                for _ in 0..80 {
+                    render_and_wait(&mut renderer, &frame, &mut server, r)?;
+                }
+                let reference = read_color(&renderer, r)?;
+                diff_histogram(&now, &reference, &mask, &mut hist);
+                if i == n {
+                    // The last pose: the moving frame and its reference.
+                    let stem = out.trim_end_matches(".png");
+                    image::save_buffer(
+                        format!("{stem}_moving.png"),
+                        &now,
+                        width,
+                        height,
+                        image::ColorType::Rgba8,
+                    )?;
+                    image::save_buffer(
+                        format!("{stem}_ref.png"),
+                        &reference,
+                        width,
+                        height,
+                        image::ColorType::Rgba8,
+                    )?;
+                }
+            } else {
+                diff_histogram(&prev, &now, &mask, &mut hist);
+            }
+            prev = now;
+        }
+        let (mean, p99, max) = hist_stats(&hist);
+        let what = if pan.is_some() {
+            "error vs converged"
+        } else {
+            "frame-to-frame"
+        };
+        println!(
+            "{view}: stability {what} over {n} frames: mean {mean:.3} p99 {p99} max {max} (sRGB 0-255)"
+        );
+    }
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("snapshot"),
