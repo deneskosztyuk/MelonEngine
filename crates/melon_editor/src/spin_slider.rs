@@ -98,11 +98,13 @@ impl<'a> SpinSlider<'a> {
         let mut changed = false;
         let mut set = |value: &mut f64, v: f64| {
             let v = limit(v, min, max, integer);
-            if v != *value {
+            if v != *value && !v.is_nan() {
                 *value = v;
                 changed = true;
             }
         };
+        // A stored value outside the range is brought into it, as egui's DragValue did.
+        set(value, *value);
 
         // Scrub. Esc makes egui drop the drag itself, so a scrub that was on
         // last frame and is gone now with Esc down is a cancel too.

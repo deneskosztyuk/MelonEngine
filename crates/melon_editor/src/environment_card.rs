@@ -13,10 +13,11 @@ use bevy_ecs::world::World;
 use melon_core::assets::EnvironmentFile;
 use melon_core::bevy_reflect::{PartialReflect, ReflectRef, TypeInfo, Typed};
 use melon_core::glam::Vec3;
-use melon_core::{AssetRef, AssetServer, EditHint, EnvironmentAsset, EnvironmentPreview};
+use melon_core::{AssetRef, AssetServer, EnvironmentAsset, EnvironmentPreview};
 
 use crate::inspect::{FieldWidget, FieldWidgets, WidgetKind, reflect_ui_with};
 use crate::material_card::should_write;
+use crate::property::Cx;
 
 /// Texture files a sky texture can use.
 const TEXTURE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "hdr"];
@@ -46,8 +47,8 @@ struct Cached {
 }
 
 /// Editors per field: HDR colour pickers for `Vec3`, asset pickers for
-/// `AssetRef`, drag values for numbers with an `EditHint`; every label in
-/// sentence case.
+/// `AssetRef`; the rest (numbers with an `EditHint`, sentence case labels)
+/// is automatic.
 fn section_widgets(section: &dyn PartialReflect, root: &Path) -> FieldWidgets {
     let mut widgets = FieldWidgets::new();
     let Some(TypeInfo::Struct(info)) = section.get_represented_type_info() else {
@@ -60,9 +61,6 @@ fn section_widgets(section: &dyn PartialReflect, root: &Path) -> FieldWidgets {
         let Some(field) = fields.field_at(i) else {
             continue;
         };
-        let hint = info
-            .field_at(i)
-            .and_then(|f| f.custom_attributes().get::<EditHint>());
         let kind = if field.try_downcast_ref::<Vec3>().is_some() {
             WidgetKind::HdrColor
         } else if field.try_downcast_ref::<AssetRef>().is_some() {
@@ -70,19 +68,10 @@ fn section_widgets(section: &dyn PartialReflect, root: &Path) -> FieldWidgets {
                 root: root.to_path_buf(),
                 extensions: &TEXTURE_EXTENSIONS,
             }
-        } else if let Some(h) = hint {
-            WidgetKind::Drag {
-                min: h.min,
-                max: h.max,
-                speed: h.speed,
-                suffix: h.suffix,
-                decimals: h.decimals,
-            }
         } else {
             continue;
         };
-        let label = Some(title(name).into());
-        widgets.insert(name, FieldWidget { label, kind });
+        widgets.insert(name, FieldWidget { label: None, kind });
     }
     widgets
 }
@@ -140,6 +129,7 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, project_root: &Path, path: &st
             TypeInfo::Struct(info) => info.field_names(),
             _ => &[],
         };
+        let default_asset = EnvironmentAsset::default();
         for (i, name) in names.iter().copied().enumerate() {
             let melon_core::bevy_reflect::ReflectMut::Struct(fields) = asset.reflect_mut() else {
                 break;
@@ -148,12 +138,17 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, project_root: &Path, path: &st
                 continue;
             };
             let widgets = section_widgets(&*section, project_root);
+            let section_default = match default_asset.reflect_ref() {
+                ReflectRef::Struct(s) => s.field_at(i),
+                _ => None,
+            };
             let header = egui::CollapsingHeader::new(title(name))
                 .id_salt(("environment_section", path, name))
                 .default_open(matches!(name, "sun" | "sky"))
                 .show(ui, |ui| {
                     let id = egui::Id::new(("environment_fields", path, name));
-                    changed |= reflect_ui_with(ui, id, section, &registry, &widgets);
+                    let mut cx = Cx::new(&registry, "", name, id);
+                    changed |= reflect_ui_with(ui, &mut cx, id, section, section_default, &widgets);
                 });
             // Fixed id over the header (widget ids are positional).
             ui.interact(
@@ -430,22 +425,24 @@ mod tests {
 
     #[test]
     fn labels_are_sentence_case_and_hints_become_drags() {
+        // Numbers with an `EditHint` and every label are automatic now: only
+        // colours and asset references need a widget.
         let sky = EnvironmentAsset::default().sky;
         let widgets = section_widgets(&sky, Path::new("."));
-        let intensity = &widgets["texture_intensity"];
-        assert_eq!(intensity.label.as_deref(), Some("Texture intensity"));
-        assert!(matches!(
-            intensity.kind,
-            WidgetKind::Drag { max, .. } if max == 20.0
-        ));
         assert!(matches!(widgets["zenith"].kind, WidgetKind::HdrColor));
-        let sun = EnvironmentAsset::default().sun;
-        let widgets = section_widgets(&sun, Path::new("."));
-        assert!(matches!(
-            widgets["elevation"].kind,
-            WidgetKind::Drag { min, max, suffix, .. }
-                if min == -90.0 && max == 90.0 && suffix == "\u{b0}"
-        ));
+        assert!(!widgets.contains_key("texture_intensity"));
+        let root = project("hints");
+        EnvironmentAsset::default()
+            .save(&root.join("assets/a.env"))
+            .unwrap();
+        let mut world = world_for(&root);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut world, &root, vec![]);
+        let shown = drawn_text(&ctx, &mut world, &root);
+        // Sun (open by default): sentence case label, a degrees field.
+        assert!(shown.contains("Elevation"), "{shown}");
+        assert!(shown.contains("\u{b0}"), "{shown}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn drawn_text(ctx: &egui::Context, world: &mut World, root: &Path) -> String {

@@ -2411,9 +2411,15 @@ impl Editor {
                     .unwrap_or_else(|_| value.to_dynamic());
                 let id = egui::Id::new(("inspector_component", info.type_path));
                 let widgets = self.field_widgets(world, info.type_path);
+                let default = registry
+                    .get_with_type_path(info.type_path)
+                    .and_then(|r| r.data::<melon_core::bevy_reflect::std_traits::ReflectDefault>())
+                    .map(|d| d.default());
                 let (changed, remove) =
                     component_card(ui, &mut card_fills, &info.display_name, id, |ui| {
-                        inspect::reflect_ui_with(ui, id, copy.as_mut(), &registry, &widgets)
+                        let mut cx = property::Cx::new(&registry, "", &info.display_name, id);
+                        let default = default.as_ref().map(|d| d.as_partial_reflect());
+                        inspect::reflect_ui_with(ui, &mut cx, id, copy.as_mut(), default, &widgets)
                     });
                 if remove {
                     reflect.remove(&mut world.entity_mut(entity));
