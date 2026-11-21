@@ -26,6 +26,7 @@ pub mod physics;
 pub mod physics_settings;
 pub mod player;
 pub mod plugin;
+pub mod project;
 pub mod quality;
 pub mod reflect;
 pub mod resources;
