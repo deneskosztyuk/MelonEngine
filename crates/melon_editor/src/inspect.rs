@@ -101,6 +101,17 @@ fn hdr_split(v: Vec3) -> (Vec3, f32) {
     }
 }
 
+/// A picked colour at the given intensity: the pick is renormalised to a
+/// largest channel of 1 (its picker value would otherwise shrink the
+/// intensity every frame); a black pick keeps the previous colour.
+fn hdr_pick(pick: Vec3, previous: Vec3, intensity: f32) -> Vec3 {
+    // Picking a colour on black brings it to intensity 1.
+    let k = if intensity > 0.0 { intensity } else { 1.0 };
+    let max = pick.max_element();
+    let colour = if max > 0.0 { pick / max } else { previous };
+    colour * k
+}
+
 /// Colour button + intensity drag for a linear `Vec3` of any brightness.
 /// Only an edit rewrites the value, so drawing never drifts it.
 fn hdr_color_field(ui: &mut egui::Ui, v: &mut Vec3) -> bool {
@@ -109,9 +120,7 @@ fn hdr_color_field(ui: &mut egui::Ui, v: &mut Vec3) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         if ui.color_edit_button_rgb(&mut rgb).changed() {
-            // Picking a colour on black brings it to intensity 1.
-            let k = if intensity > 0.0 { intensity } else { 1.0 };
-            *v = Vec3::from_array(rgb) * k;
+            *v = hdr_pick(Vec3::from_array(rgb), colour, intensity);
             changed = true;
         }
         let drag = egui::DragValue::new(&mut intensity)
@@ -1112,6 +1121,25 @@ mod tests {
             "all channels scale"
         );
         assert_eq!(hdr_split(Vec3::ZERO), (Vec3::ONE, 0.0));
+    }
+
+    #[test]
+    fn hdr_picker_edits_keep_the_intensity() {
+        // A picker value below 1 (dark pick) must not shrink the intensity.
+        let mut v = Vec3::new(2.0, 1.0, 0.5);
+        for _ in 0..60 {
+            let (colour, intensity) = hdr_split(v);
+            // The picker reports its own colour at value 0.3 each frame.
+            v = hdr_pick(colour * 0.3, colour, intensity);
+        }
+        assert!((v - Vec3::new(2.0, 1.0, 0.5)).length() < 1e-4, "{v}");
+        // A new hue keeps the intensity.
+        let (c, i) = hdr_split(v);
+        let w = hdr_pick(Vec3::new(0.1, 0.2, 0.4), c, i);
+        assert!((w.max_element() - 2.0).abs() < 1e-5);
+        assert_eq!(w / 2.0, Vec3::new(0.25, 0.5, 1.0));
+        // Black pick keeps the colour.
+        assert_eq!(hdr_pick(Vec3::ZERO, c, i), v);
     }
 
     #[test]
