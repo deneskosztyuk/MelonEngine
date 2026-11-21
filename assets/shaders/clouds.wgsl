@@ -71,6 +71,8 @@ struct CloudUniform {
 @group(1) @binding(8) var history_sampler: sampler;
 
 const PI: f32 = 3.14159265;
+// Distance value of a pixel a fresh history has not marched yet.
+const NO_DATA: f32 = -2.0;
 // Noise tile edges in metres at scale 1 (the weather period is what
 // `wind_offset` wraps by; the others divide it).
 const WEATHER_TILE: f32 = 8192.0;
@@ -163,7 +165,8 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
         let erode = mix(fbm, 1.0 - fbm, clamp(hf * 3.0, 0.0, 1.0));
         shape = clamp(remap(shape, erode * 0.35 * detail * lod, 1.0, 0.0, 1.0), 0.0, 1.0);
     }
-    return shape * u.settings.y;
+    // Weather fringes fade in: a sliver of coverage must not give a small hard-edged block.
+    return shape * smoothstep(0.0, 0.25, cov) * u.settings.y;
 }
 
 fn hg(cos_t: f32, g: f32) -> f32 {
@@ -497,6 +500,13 @@ fn fs_march(in: VsOut) -> FsOut {
         }
     }
     let turn = update_slot(vec2u(px), u.block) == u.frame % (u.block * u.block);
+    if (u.history_valid == 0u && !turn) {
+        // A fresh history marches the normal tile pattern only; `fs_fill`
+        // fills the rest from each tile's marched pixel.
+        out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+        out.dist = NO_DATA;
+        return out;
+    }
     if (have && !turn) {
         out.color = history;
         out.dist = dist;
@@ -509,7 +519,34 @@ fn fs_march(in: VsOut) -> FsOut {
     }
     // The marched ray goes through this frame's jittered point of the pixel.
     let m = march_sky(u.eye, ray_dir(in.clip_pos.xy), pixel_jitter(vec2u(px)));
-    out.color = select(m.color, mix(history, m.color, HISTORY_BLEND), have);
+    // A pixel's first turn since a reset replaces its filled-in value.
+    let blend = have && u.frame >= u.block * u.block;
+    out.color = select(m.color, mix(history, m.color, HISTORY_BLEND), blend);
     out.dist = m.dist;
+    return out;
+}
+
+// Runs once after the first march of a fresh history (reads that march's
+// output as prev_tex / prev_dist): every pixel without data takes the value of
+// the pixel its block x block tile marched (the one at the tile's corner is
+// slot 0, which is the frame-0 turn). The image is blocky until the pixels
+// have had their own turn.
+@fragment
+fn fs_fill(in: VsOut) -> FsOut {
+    var out: FsOut;
+    var px = vec2i(in.clip_pos.xy);
+    var dist = textureLoad(prev_dist, px, 0).r;
+    if (dist == NO_DATA) {
+        px = px - px % vec2i(i32(u.block));
+        dist = textureLoad(prev_dist, px, 0).r;
+    }
+    if (dist < 0.0) {
+        // The tile's pixel saw geometry: nothing to copy.
+        out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+        out.dist = -1.0;
+        return out;
+    }
+    out.color = textureLoad(prev_tex, px, 0);
+    out.dist = dist;
     return out;
 }

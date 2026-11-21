@@ -10661,6 +10661,7 @@ mod tests {
             Box::new(clouds::check_look_change_resets_the_history),
             Box::new(clouds::check_sun_turn_resets_the_history),
             Box::new(clouds::check_cloud_type_changes_the_shape),
+            Box::new(clouds::check_reset_frame_keeps_the_normal_cost),
             Box::new(clouds::check_resize_resets_the_history),
             Box::new(clouds::check_switching_clouds_on_and_off_is_clean),
             Box::new(clouds::check_geometry_skip_changes_nothing),

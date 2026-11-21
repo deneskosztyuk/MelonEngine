@@ -514,6 +514,46 @@ pub(super) fn check_cloud_type_changes_the_shape(r: &mut Renderer) -> Result<(),
     Ok(())
 }
 
+/// The first frame of a history marches only the tile pattern (1 / 16 of the
+/// pixels at High) and fills the rest from each tile's marched pixel: every
+/// pixel of a tile equals the tile's corner, and no pixel is a hole.
+pub(super) fn check_reset_frame_keeps_the_normal_cost(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(8400);
+    let frame = || frame_of(&[], sun(40.0), clouds_env(1.0), CloudQuality::High);
+    let block = crate::clouds::cloud_params(CloudQuality::High)
+        .expect("High runs clouds")
+        .block as usize;
+    let mut first_target = fresh_target(r);
+    render(r, &mut server, &mut first_target, &[frame()]);
+    let first = read_clouds(r, &first_target);
+    let width = first_target.clouds.as_ref().expect("a cloud view").latest().width() as usize;
+    for (i, t) in first.iter().enumerate() {
+        let (x, y) = (i % width, i / width);
+        let corner = first[(y - y % block) * width + (x - x % block)];
+        if *t != corner {
+            return Err(format!(
+                "reset_frame_keeps_the_normal_cost: texel ({x}, {y}) {t:?} was marched, its tile corner is {corner:?}"
+            ));
+        }
+        if !t.iter().all(|c| c.is_finite()) {
+            return Err(format!("reset_frame_keeps_the_normal_cost: texel {t:?}"));
+        }
+    }
+    // No holes: as much sky is cloudy as after convergence.
+    let mut steady_target = fresh_target(r);
+    let frames: Vec<_> = (0..64).map(|_| frame()).collect();
+    render(r, &mut server, &mut steady_target, &frames);
+    let steady = read_clouds(r, &steady_target);
+    let cloudy = |texels: &[[f32; 4]]| texels.iter().filter(|t| t[3] < 0.99).count();
+    let (first_cloudy, steady_cloudy) = (cloudy(&first), cloudy(&steady));
+    if steady_cloudy < first.len() / 4 || first_cloudy * 10 < steady_cloudy * 8 {
+        return Err(format!(
+            "reset_frame_keeps_the_normal_cost: {first_cloudy} cloudy texels on the reset frame, {steady_cloudy} converged"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn check_resize_resets_the_history(r: &mut Renderer) -> Result<(), String> {
     let mut server = server_at(7800);
     let models = slab(&mut server);

@@ -162,6 +162,8 @@ pub(crate) struct Clouds {
     frame_layout: wgpu::BindGroupLayout,
     march_layout: wgpu::BindGroupLayout,
     march_pipeline: Option<wgpu::RenderPipeline>,
+    /// Fills the pixels a fresh history has not marched (`fs_fill`).
+    fill_pipeline: Option<wgpu::RenderPipeline>,
     noise_sampler: wgpu::Sampler,
     /// Linear clamp: the history reprojection and the sky's upsample.
     composite_sampler: wgpu::Sampler,
@@ -192,6 +194,11 @@ pub(crate) struct CloudView {
     look: Cell<Option<[f32; 6]>>,
     /// Direction toward the sun when the history last started.
     sun: Cell<Vec3>,
+    /// Slot holding the last frame's final result.
+    latest: Cell<usize>,
+    /// The frame `update` last counted is the first of a history: `render`
+    /// fills the pixels its tile pattern did not march.
+    fresh: Cell<bool>,
 }
 
 impl CloudView {
@@ -204,12 +211,7 @@ impl CloudView {
     /// The texture the last frame's result is in.
     #[cfg(test)]
     pub(crate) fn latest(&self) -> &wgpu::Texture {
-        &self.history[self.latest_slot()]
-    }
-
-    /// Parity of the frame `update` last counted.
-    fn latest_slot(&self) -> usize {
-        (self.frame.get().wrapping_sub(1) % 2) as usize
+        &self.history[self.latest.get()]
     }
 }
 
@@ -354,6 +356,7 @@ impl Clouds {
             frame_layout: frame_layout.clone(),
             march_layout,
             march_pipeline: None,
+            fill_pipeline: None,
             noise_sampler: sampler(device, "cloud noise sampler", wgpu::AddressMode::Repeat),
             composite_sampler,
             composite_layout,
@@ -376,7 +379,7 @@ impl Clouds {
         if self.march_pipeline.is_some() {
             return;
         }
-        let device = &self.device;
+        let device = self.device.clone();
         let module =
             device.create_shader_module(wgpu::include_wgsl!("../../../assets/shaders/clouds.wgsl"));
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -384,9 +387,9 @@ impl Clouds {
             bind_group_layouts: &[Some(&self.frame_layout), Some(&self.march_layout)],
             immediate_size: 0,
         });
-        self.march_pipeline = Some(device.create_render_pipeline(
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("melon_render cloud march pipeline"),
+        let build = |entry_point: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry_point),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: &module,
@@ -399,14 +402,16 @@ impl Clouds {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_march"),
+                    entry_point: Some(entry_point),
                     compilation_options: Default::default(),
                     targets: &[Some(FORMAT.into()), Some(DISTANCE_FORMAT.into())],
                 }),
                 multiview_mask: None,
                 cache: None,
-            },
-        ));
+            })
+        };
+        self.march_pipeline = Some(build("fs_march"));
+        self.fill_pipeline = Some(build("fs_fill"));
         self.pipeline_builds += 1;
     }
 
@@ -591,6 +596,8 @@ impl Clouds {
             prev: Cell::new(None),
             look: Cell::new(None),
             sun: Cell::new(Vec3::ZERO),
+            latest: Cell::new(1),
+            fresh: Cell::new(false),
         }
     }
 
@@ -621,6 +628,7 @@ impl Clouds {
             view.sun.set(sun);
         }
         view.look.set(Some(key));
+        view.fresh.set(!valid);
         let jitter_index = view.frame.get() % 16 + 1;
         let (prev_view_proj, prev_eye) = prev.unwrap_or((frame.view_proj, frame.eye));
         let uniform = CloudUniform {
@@ -660,43 +668,61 @@ impl Clouds {
         frame: &wgpu::BindGroup,
         view: &CloudView,
     ) {
-        // `update` counted this frame: its parity picks the history it writes.
-        let p = view.latest_slot();
-        let attachment = |view| {
-            Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    // The fullscreen triangle overwrites every texel.
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })
+        // The march writes the slot the last result is not in and reads that one.
+        let w = 1 - view.latest.get();
+        let pass_into = |encoder: &mut wgpu::CommandEncoder, pipeline, group, slot: usize| {
+            let attachment = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        // The fullscreen triangle overwrites every texel.
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let (history, distance) = &view.targets[slot];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("melon_render cloud march pass"),
+                color_attachments: &[attachment(history), attachment(distance)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, frame, &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.draw(0..3, 0..1);
         };
-        let (history, distance) = &view.targets[p];
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("melon_render cloud march pass"),
-            color_attachments: &[attachment(history), attachment(distance)],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(
-            self.march_pipeline
-                .as_ref()
-                .expect("a view exists only after its pipeline"),
+        let missing = "a view exists only after its pipelines";
+        pass_into(
+            encoder,
+            self.march_pipeline.as_ref().expect(missing),
+            &view.march_groups[w],
+            w,
         );
-        pass.set_bind_group(0, frame, &[]);
-        pass.set_bind_group(1, &view.march_groups[p], &[]);
-        pass.draw(0..3, 0..1);
+        if view.fresh.get() {
+            // Reads slot w (the group that reads 1 - (1 - w)), writes the slot
+            // the march already consumed.
+            pass_into(
+                encoder,
+                self.fill_pipeline.as_ref().expect(missing),
+                &view.march_groups[1 - w],
+                1 - w,
+            );
+            view.latest.set(1 - w);
+        } else {
+            view.latest.set(w);
+        }
     }
 
     /// Group 1 of the sky pipeline for `view`, or the stand-in that draws
     /// the sky without clouds.
     pub(crate) fn composite<'a>(&'a self, view: Option<&'a CloudView>) -> &'a wgpu::BindGroup {
-        view.map_or(&self.no_clouds, |v| &v.composite_groups[v.latest_slot()])
+        view.map_or(&self.no_clouds, |v| &v.composite_groups[v.latest.get()])
     }
 }
 
