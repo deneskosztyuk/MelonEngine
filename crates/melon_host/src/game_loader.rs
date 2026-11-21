@@ -29,14 +29,14 @@ impl GameLoader {
         }
     }
 
-    /// Load the game dylib cargo builds next to the host exe (any profile or
+    /// Load the game dylib `dll_name` that cargo builds next to the host exe (any profile or
     /// target dir). On failure the editor runs without a game plugin.
-    pub fn start(core: &mut Core) -> Self {
+    pub fn start(core: &mut Core, dll_name: &str) -> Self {
         let dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default();
-        let source = dir.join(libloading::library_filename("melon_game"));
+        let source = dir.join(libloading::library_filename(dll_name));
         remove_stale_copies(&source);
         let mut loader = Self::new(source);
         match loader.load(core) {
@@ -154,6 +154,17 @@ fn remove_stale_copies(source: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_loader_uses_given_name() {
+        let mut core = Core::new();
+        let loader = GameLoader::start(&mut core, "no_such_game");
+        assert!(
+            loader
+                .source
+                .ends_with(libloading::library_filename("no_such_game"))
+        );
+    }
 
     #[test]
     fn copy_names_are_unique() {

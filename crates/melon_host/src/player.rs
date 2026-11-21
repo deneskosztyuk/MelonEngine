@@ -4,7 +4,7 @@
 //! from `PlayerSettings`.
 //!
 //! The project root is the folder of the executable when `game.pak` lies
-//! beside it (a packaged game), else the source tree (dev runs of the player).
+//! beside it (a packaged game), else the current directory (dev runs of the player).
 //! `--frames N` renders N frames and exits 0, for smoke tests.
 
 use std::path::PathBuf;
@@ -29,8 +29,7 @@ use winit::{
 };
 
 use crate::{
-    PROJECT_ROOT, apply_cursor, clear_raw_presses, map_key, map_mouse, pacing, record_button,
-    release_game_input,
+    apply_cursor, clear_raw_presses, map_key, map_mouse, pacing, record_button, release_game_input,
 };
 
 /// Folder asset paths and `config/` are relative to, and its pack if packaged.
@@ -41,7 +40,7 @@ fn project_root() -> (PathBuf, Option<PathBuf>) {
     {
         return (dir.to_path_buf(), Some(dir.join(PACK_FILE)));
     }
-    (PathBuf::from(PROJECT_ROOT), None)
+    (std::env::current_dir().unwrap_or_default(), None)
 }
 
 struct Player {
@@ -65,7 +64,7 @@ struct Player {
 }
 
 impl Player {
-    fn new(limit: Option<u32>) -> Result<Self, String> {
+    fn new(plugin: &'static dyn melon_core::Plugin, limit: Option<u32>) -> Result<Self, String> {
         let (root, pack_path) = project_root();
         let mut core = Core::new();
         core.world
@@ -109,7 +108,7 @@ impl Player {
         outcome.log(&config.join("player.ron"), "player settings");
         core.world.insert_resource(settings.clone());
 
-        core.add_plugin(&melon_game::GamePlugin);
+        core.add_plugin(plugin);
         add_physics_systems(&mut core);
 
         if settings.startup_scene.is_empty() {
@@ -389,7 +388,7 @@ impl ApplicationHandler for Player {
     }
 }
 
-pub fn run() {
+pub fn run(plugin: &'static dyn melon_core::Plugin) -> std::process::ExitCode {
     // Without RUST_LOG the player still logs info lines (to stdout).
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
@@ -404,20 +403,21 @@ pub fn run() {
         .windows(2)
         .find(|w| w[0] == "--frames")
         .and_then(|w| w[1].parse().ok());
-    let mut player = match Player::new(limit) {
+    let mut player = match Player::new(plugin, limit) {
         Ok(player) => player,
         Err(error) => {
             tracing::error!("cannot start: {error}");
-            std::process::exit(1);
+            return std::process::ExitCode::FAILURE;
         }
     };
     let event_loop = EventLoop::new().expect("failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     if let Err(error) = event_loop.run_app(&mut player) {
         tracing::error!("event loop exited with error: {error:?}");
-        std::process::exit(1);
+        return std::process::ExitCode::FAILURE;
     }
     if player.failed {
-        std::process::exit(1);
+        return std::process::ExitCode::FAILURE;
     }
+    std::process::ExitCode::SUCCESS
 }

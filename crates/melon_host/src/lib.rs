@@ -1,8 +1,8 @@
+use std::path::{Path, PathBuf};
 #[cfg(feature = "hot-reload")]
 mod game_loader;
 #[cfg_attr(not(feature = "editor"), allow(dead_code))]
 mod pacing;
-#[cfg(not(feature = "editor"))]
 mod player;
 
 #[cfg(feature = "editor")]
@@ -280,6 +280,8 @@ fn apply_cursor(window: &Window, cursor: melon_core::Cursor) {
 
 #[cfg(feature = "editor")]
 struct App {
+    /// The project folder.
+    root: PathBuf,
     /// Log buffer shown in the editor's Console panel.
     console: melon_editor::console::ConsoleLog,
     window: Option<Arc<Window>>,
@@ -313,13 +315,50 @@ struct App {
     stats: pacing::FrameStats,
     /// Dev builds load the game plugin from its dylib and reload it live.
     #[cfg(feature = "hot-reload")]
-    game: game_loader::GameLoader,
+    game: Option<game_loader::GameLoader>,
 }
 
-/// Project folder asset paths are relative to.
-// shortcut: the source tree, fixed at compile time; ship builds need a real
-// project path (CLI argument or project file).
-const PROJECT_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+/// Where the editor gets the game's systems from.
+pub enum GameSource {
+    /// Linked into the binary.
+    Static(&'static dyn melon_core::Plugin),
+    /// The project's game dylib, reloaded when cargo rebuilds it.
+    #[cfg(feature = "hot-reload")]
+    HotReload { dll_name: String },
+    /// No game: engine systems only.
+    None,
+}
+
+/// Command line of the editor binary.
+#[derive(Debug)]
+pub struct EditorArgs {
+    pub root: PathBuf,
+    pub play: bool,
+}
+
+/// `--project <dir>` (relative to `cwd`) and `--play`. The root defaults to `cwd`.
+pub fn parse_editor_args(args: &[String], cwd: &Path) -> Result<EditorArgs, String> {
+    let mut root = cwd.to_path_buf();
+    let mut play = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--play" => play = true,
+            "--project" => {
+                let dir = args.next().ok_or("--project needs a folder")?;
+                root = cwd.join(dir);
+            }
+            other => return Err(format!("unknown flag {other}")),
+        }
+    }
+    let root = std::path::absolute(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    Ok(EditorArgs { root, play })
+}
+
+/// The player entry point (`--frames N` is read from the process arguments).
+pub fn run_player(plugin: &'static dyn melon_core::Plugin) -> std::process::ExitCode {
+    player::run(plugin)
+}
 
 #[cfg(feature = "editor")]
 fn spawn_default_scene(world: &mut World) {
@@ -349,7 +388,12 @@ fn spawn_default_scene(world: &mut World) {
 
 #[cfg(feature = "editor")]
 impl App {
-    fn new(console: melon_editor::console::ConsoleLog) -> Self {
+    fn new(
+        console: melon_editor::console::ConsoleLog,
+        root: PathBuf,
+        game: GameSource,
+        play: bool,
+    ) -> Self {
         let mut core = melon_core::Core::new();
         // The Console shows engine logs; a per-second "frame N" line would drown them.
         core.world
@@ -358,11 +402,11 @@ impl App {
         core.world.insert_resource(Light::default());
         core.world.insert_resource(Input::default());
 
-        // Asset paths are relative to the project root (the source tree in dev builds).
-        let mut assets = melon_core::AssetServer::new(PROJECT_ROOT.into());
+        // Asset paths are relative to the project root.
+        let mut assets = melon_core::AssetServer::new(root.clone());
         melon_editor::asset_db::reconcile(&mut assets);
         core.world.insert_resource(assets);
-        let map_path = melon_editor::project_settings::mapping_path(PROJECT_ROOT.as_ref());
+        let map_path = melon_editor::project_settings::mapping_path(&root);
         let (input_map, outcome) = melon_core::InputMap::load(&map_path);
         let input_map_broken = match outcome {
             melon_core::LoadOutcome::Loaded => false,
@@ -382,32 +426,39 @@ impl App {
             }
         };
         core.world.insert_resource(input_map);
-        let quality_path = melon_editor::quality_settings::quality_path(PROJECT_ROOT.as_ref());
+        let quality_path = melon_editor::quality_settings::quality_path(&root);
         let (quality, outcome) = melon_core::RenderQuality::load(&quality_path);
         let quality_broken = outcome.log(&quality_path, "quality settings");
         core.world.insert_resource(quality);
-        let audio_path = melon_editor::audio_settings::audio_path(PROJECT_ROOT.as_ref());
+        let audio_path = melon_editor::audio_settings::audio_path(&root);
         let (audio_settings, outcome) = melon_core::AudioSettings::load(&audio_path);
         let audio_broken = outcome.log(&audio_path, "audio settings");
         core.world.insert_resource(audio_settings);
-        let physics_path = melon_editor::physics_settings::physics_path(PROJECT_ROOT.as_ref());
+        let physics_path = melon_editor::physics_settings::physics_path(&root);
         let (physics_settings, outcome) = melon_core::PhysicsSettings::load(&physics_path);
         let physics_broken = outcome.log(&physics_path, "physics settings");
         core.world.insert_resource(physics_settings);
         spawn_default_scene(&mut core.world);
-        #[cfg(not(feature = "hot-reload"))]
-        core.add_plugin(&melon_game::GamePlugin);
         #[cfg(feature = "hot-reload")]
-        let game = game_loader::GameLoader::start(&mut core);
+        let mut game_loader = None;
+        match game {
+            GameSource::Static(plugin) => core.add_plugin(plugin),
+            #[cfg(feature = "hot-reload")]
+            GameSource::HotReload { dll_name } => {
+                game_loader = Some(game_loader::GameLoader::start(&mut core, &dll_name));
+            }
+            GameSource::None => {
+                tracing::info!("No game plugin: the editor runs engine systems only");
+            }
+        }
         add_physics_systems(&mut core);
         // `--play` skips edit mode, for quick game runs.
-        if std::env::args().any(|arg| arg == "--play")
-            && let Err(error) = melon_editor::play::play(&mut core.world)
-        {
+        if play && let Err(error) = melon_editor::play::play(&mut core.world) {
             tracing::error!(?error, "--play failed; staying in edit mode");
         }
 
         Self {
+            root,
             console,
             window: None,
             renderer: None,
@@ -428,7 +479,7 @@ impl App {
             frame_period: pacing::frame_period(None),
             stats: pacing::FrameStats::from_env(),
             #[cfg(feature = "hot-reload")]
-            game,
+            game: game_loader,
         }
     }
 
@@ -496,7 +547,9 @@ impl App {
         }
         self.last_frame = Some(now);
         #[cfg(feature = "hot-reload")]
-        self.game.poll(dt, &mut self.core);
+        if let Some(game) = self.game.as_mut() {
+            game.poll(dt, &mut self.core);
+        }
 
         self.core.update();
         // A game asking to quit stops Play; the editor stays open.
@@ -732,9 +785,7 @@ impl ApplicationHandler for App {
         editor.set_viewport_target(renderer.device(), &viewport_target);
         let mut editor_ui = Editor::new();
         editor_ui.set_console(self.console.clone());
-        // shortcut: the project root is the source tree, fixed at compile time;
-        // ship builds need a real project path (CLI argument or project file).
-        editor_ui.set_project_root(std::path::Path::new(PROJECT_ROOT));
+        editor_ui.set_project_root(&self.root);
         editor_ui.set_input_map_broken(self.input_map_broken);
         editor_ui.set_quality_broken(self.quality_broken);
         editor_ui.set_audio_broken(self.audio_broken);
@@ -885,17 +936,29 @@ fn event_name(event: &WindowEvent) -> String {
         .to_owned()
 }
 
-#[cfg(not(feature = "editor"))]
-fn main() {
-    player::run();
+/// Editor binary entry: parses the command line, then runs the editor on that project.
+#[cfg(feature = "editor")]
+pub fn editor_main(game: GameSource) -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let parsed = std::env::current_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|cwd| parse_editor_args(&args, &cwd));
+    match parsed {
+        Ok(parsed) => run_editor(parsed.root, game, parsed.play),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::from(2)
+        }
+    }
 }
 
+/// Run the editor on the project at `root`.
 #[cfg(feature = "editor")]
-fn main() {
+pub fn run_editor(root: PathBuf, game: GameSource, play: bool) -> std::process::ExitCode {
     use tracing_subscriber::prelude::*;
     let console = melon_editor::console::ConsoleLog::default();
     // The Console's lines also go to a file that tools (and agents) can read.
-    let log_path = std::path::Path::new(PROJECT_ROOT).join(".melon/logs/editor.log");
+    let log_path = root.join(".melon/logs/editor.log");
     let log_file = melon_editor::console::file_layer(&log_path);
     let (log_file, log_file_error) = match log_file {
         Ok(layer) => (Some(layer), None),
@@ -921,15 +984,52 @@ fn main() {
     // Raw mouse motion is only for the game; the gate turns it on.
     event_loop.listen_device_events(DeviceEvents::Never);
 
-    let mut app = App::new(console);
+    let mut app = App::new(console, root, game, play);
     if let Err(e) = event_loop.run_app(&mut app) {
         tracing::error!("event loop exited with error: {e:?}");
     }
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cwd() -> std::path::PathBuf {
+        std::env::temp_dir().join("melon_args")
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn args_default_to_cwd() {
+        let parsed = parse_editor_args(&[], &cwd()).unwrap();
+        assert_eq!(parsed.root, cwd());
+        assert!(!parsed.play);
+    }
+
+    #[test]
+    fn args_project_is_relative_to_cwd() {
+        let parsed = parse_editor_args(&args(&["--project", "../sich"]), &cwd()).unwrap();
+        assert_eq!(
+            parsed.root,
+            std::path::absolute(cwd().join("../sich")).unwrap()
+        );
+        assert!(parsed.root.is_absolute());
+    }
+
+    #[test]
+    fn args_play() {
+        assert!(parse_editor_args(&args(&["--play"]), &cwd()).unwrap().play);
+    }
+
+    #[test]
+    fn args_reject_unknown() {
+        let error = parse_editor_args(&args(&["--frobnicate"]), &cwd()).unwrap_err();
+        assert!(error.contains("--frobnicate"), "{error}");
+    }
 
     use melon_core::{MouseButton as EngineMouse, RawPresses};
     use winit::event::MouseButton as WinitMouse;
