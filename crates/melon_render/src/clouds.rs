@@ -1,14 +1,15 @@
 //! Volumetric clouds: a raymarch (clouds.wgsl) through a spherical shell
-//! above the camera into a quarter-resolution target per view, composited
-//! over the sky by sky.wgsl. Noise textures are generated once on the GPU
-//! (clouds_noise.wgsl). Coverage 0 or `CloudQuality::Off` runs nothing and
-//! leaves the image unchanged. See AGENTS.md.
+//! above the camera into a half-resolution history per view (one pixel per
+//! block x block tile marched per frame, the rest reprojected), composited
+//! over the sky by sky.wgsl. Noise textures and the march pipeline are built
+//! on first use (clouds_noise.wgsl). Coverage 0 or `CloudQuality::Off` runs
+//! nothing and leaves the image unchanged. See AGENTS.md.
 
 use std::cell::Cell;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
-use melon_core::CloudQuality;
+use glam::{DMat3, DVec3, Mat4, Vec3, Vec4};
+use melon_core::{CloudQuality, CloudSettings};
 
 use crate::{FrameData, gi::ssgi::is_camera_cut};
 
@@ -34,7 +35,7 @@ pub(crate) struct CloudParams {
     pub steps: u32,
     /// Steps of each light march toward the sun.
     pub light_steps: u32,
-    /// Update 1 / block^2 of the texels per frame (1, 2 or 4).
+    /// Marches 1 / block^2 of the pixels per frame (a power of two up to 8).
     pub block: u32,
 }
 
@@ -42,9 +43,9 @@ pub(crate) struct CloudParams {
 pub(crate) fn cloud_params(q: CloudQuality) -> Option<CloudParams> {
     let (steps, light_steps, block) = match q {
         CloudQuality::Off => return None,
-        CloudQuality::Low => (32, 4, 4),
-        CloudQuality::Medium => (48, 5, 2),
-        CloudQuality::High => (64, 6, 1),
+        CloudQuality::Low => (32, 4, 8),
+        CloudQuality::Medium => (48, 4, 4),
+        CloudQuality::High => (64, 5, 4),
     };
     Some(CloudParams {
         steps,
@@ -53,25 +54,71 @@ pub(crate) fn cloud_params(q: CloudQuality) -> Option<CloudParams> {
     })
 }
 
-/// Texels of the cloud target of a `w` x `h` view: a quarter per axis.
+/// Pixels of the cloud target of a `w` x `h` view: half per axis. Full
+/// resolution doubled the history's memory traffic (about 115 MB per frame
+/// at 2880 x 1659), which alone cost more than the whole budget on the dev
+/// GPU.
 pub(crate) fn cloud_size(w: u32, h: u32) -> (u32, u32) {
-    (w.div_ceil(4).max(1), h.div_ceil(4).max(1))
+    (w.div_ceil(2).max(1), h.div_ceil(2).max(1))
+}
+
+/// Largest turn of the sun (degrees) the history survives.
+const SUN_RESET_DEGREES: f32 = 2.0;
+
+/// The settings that change what the clouds look like in place (the wind
+/// only moves them): when one changes the history is dropped.
+fn look_key(c: &CloudSettings) -> [f32; 6] {
+    [
+        c.coverage,
+        c.density,
+        c.altitude,
+        c.thickness,
+        c.scale,
+        c.cloud_type,
+    ]
+}
+
+/// Maps (ndc.xy, 1) to a world ray direction: the inverse of the rotation
+/// part of `view_proj` (its x, y and w rows over the first three columns),
+/// inverted in f64. The eye never enters, so a far eye keeps precise rays.
+fn ray_matrix(view_proj: Mat4) -> Mat4 {
+    let c = |i: usize| {
+        let v = view_proj.col(i);
+        DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.w))
+    };
+    let inv = DMat3::from_cols(c(0), c(1), c(2)).inverse();
+    let col = |v: DVec3| Vec4::new(v.x as f32, v.y as f32, v.z as f32, 0.0);
+    Mat4::from_cols(col(inv.x_axis), col(inv.y_axis), col(inv.z_axis), Vec4::W)
+}
+
+/// Halton sequence value of `index` in `base`, in [0, 1).
+fn halton(mut index: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0, 0.0);
+    while index > 0 {
+        f /= base as f32;
+        r += f * (index % base) as f32;
+        index /= base;
+    }
+    r
 }
 
 /// clouds.wgsl `CloudUniform`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CloudUniform {
-    inv_view_proj: [[f32; 4]; 4],
+    /// (ndc.xy, 1) to a world ray direction (`ray_matrix`).
+    dir_from_ndc: [[f32; 4]; 4],
     eye: [f32; 3],
     planet_radius: f32,
     /// Coverage, density, base altitude, thickness.
     settings: [f32; 4],
+    /// Cloud type, this frame's sub-pixel jitter (x, y), unused.
+    look: [f32; 4],
     /// Wind offset in metres (x, z).
     wind: [f32; 2],
     scale: f32,
     frame: u32,
-    /// Texels of the cloud target.
+    /// Pixels of the cloud target.
     size: [f32; 2],
     steps: u32,
     light_steps: u32,
@@ -107,10 +154,14 @@ pub(crate) struct Clouds {
     noise: Option<Noise>,
     /// Times the noise was generated (it is built on first use, once).
     pub noise_builds: u32,
+    /// Times the march pipeline was built (on first use, once).
+    pub pipeline_builds: u32,
     /// Overrides `CloudParams::block` (tests compare update fractions).
     pub block_override: Option<u32>,
+    /// Group 0 (camera, light) of the march pipeline.
+    frame_layout: wgpu::BindGroupLayout,
     march_layout: wgpu::BindGroupLayout,
-    march_pipeline: wgpu::RenderPipeline,
+    march_pipeline: Option<wgpu::RenderPipeline>,
     noise_sampler: wgpu::Sampler,
     /// Linear clamp: the history reprojection and the sky's upsample.
     composite_sampler: wgpu::Sampler,
@@ -137,6 +188,10 @@ pub(crate) struct CloudView {
     frame: Cell<u32>,
     /// Camera of the last frame (`None`: no history).
     prev: Cell<Option<(Mat4, Vec3)>>,
+    /// Look settings of the last frame (`look_key`).
+    look: Cell<Option<[f32; 6]>>,
+    /// Direction toward the sun when the history last started.
+    sun: Cell<Vec3>,
 }
 
 impl CloudView {
@@ -246,34 +301,6 @@ impl Clouds {
                 entry(2, UNIFORM),
             ],
         });
-        let module =
-            device.create_shader_module(wgpu::include_wgsl!("../../../assets/shaders/clouds.wgsl"));
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("cloud march pipeline layout"),
-            bind_group_layouts: &[Some(frame_layout), Some(&march_layout)],
-            immediate_size: 0,
-        });
-        let march_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("melon_render cloud march pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_march"),
-                compilation_options: Default::default(),
-                targets: &[Some(FORMAT.into()), Some(DISTANCE_FORMAT.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
         let composite_sampler = sampler(
             device,
             "cloud composite sampler",
@@ -322,9 +349,11 @@ impl Clouds {
             queue: queue.clone(),
             noise: None,
             noise_builds: 0,
+            pipeline_builds: 0,
             block_override: None,
+            frame_layout: frame_layout.clone(),
             march_layout,
-            march_pipeline,
+            march_pipeline: None,
             noise_sampler: sampler(device, "cloud noise sampler", wgpu::AddressMode::Repeat),
             composite_sampler,
             composite_layout,
@@ -340,6 +369,45 @@ impl Clouds {
             self.noise_builds += 1;
         }
         self.noise.as_ref().expect("built above")
+    }
+
+    /// Builds the march pipeline on the first call.
+    fn ensure_pipeline(&mut self) {
+        if self.march_pipeline.is_some() {
+            return;
+        }
+        let device = &self.device;
+        let module =
+            device.create_shader_module(wgpu::include_wgsl!("../../../assets/shaders/clouds.wgsl"));
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cloud march pipeline layout"),
+            bind_group_layouts: &[Some(&self.frame_layout), Some(&self.march_layout)],
+            immediate_size: 0,
+        });
+        self.march_pipeline = Some(device.create_render_pipeline(
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("melon_render cloud march pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_march"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(FORMAT.into()), Some(DISTANCE_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            },
+        ));
+        self.pipeline_builds += 1;
     }
 
     fn build_noise(&self) -> Noise {
@@ -430,7 +498,8 @@ impl Clouds {
     }
 
     /// The history, uniform and bind groups of a `width` x `height` view
-    /// (builds the noise on first use). `depth` is the view's prepass depth.
+    /// (builds the noise and pipeline on first use). `depth` is the view's
+    /// prepass depth.
     pub(crate) fn create_view(
         &mut self,
         width: u32,
@@ -438,6 +507,7 @@ impl Clouds {
         depth: &wgpu::TextureView,
     ) -> CloudView {
         self.ensure_noise();
+        self.ensure_pipeline();
         let noise = self.noise.as_ref().expect("built above");
         let size = cloud_size(width, height);
         let texture = |label, format| {
@@ -519,11 +589,15 @@ impl Clouds {
             size,
             frame: Cell::new(0),
             prev: Cell::new(None),
+            look: Cell::new(None),
+            sun: Cell::new(Vec3::ZERO),
         }
     }
 
-    /// Writes `view`'s uniform for this frame and counts it. A camera cut
-    /// drops the history (everything marches, the frame count restarts).
+    /// Writes `view`'s uniform for this frame and counts it. A camera cut, a
+    /// change of the look settings or a sun turned by more than
+    /// `SUN_RESET_DEGREES` since the history started drops it (everything
+    /// marches, the frame count restarts).
     /// `has_depth`: the frame has a prepass to skip covered texels with.
     pub(crate) fn update(
         &self,
@@ -535,16 +609,31 @@ impl Clouds {
         let c = &frame.environment.clouds;
         let wind = melon_core::wind_offset(c, frame.time, WEATHER_TILE_M * f64::from(c.scale));
         let prev = view.prev.take();
-        let valid = prev.is_some_and(|(m, e)| !is_camera_cut(m, e, frame.view_proj, frame.eye));
+        let sun = frame.light.direction.normalize_or_zero();
+        let key = look_key(c);
+        let sun_kept =
+            sun == Vec3::ZERO || view.sun.get().dot(sun) >= SUN_RESET_DEGREES.to_radians().cos();
+        let valid = prev.is_some_and(|(m, e)| !is_camera_cut(m, e, frame.view_proj, frame.eye))
+            && view.look.get() == Some(key)
+            && sun_kept;
         if !valid {
             view.frame.set(0);
+            view.sun.set(sun);
         }
+        view.look.set(Some(key));
+        let jitter_index = view.frame.get() % 16 + 1;
         let (prev_view_proj, prev_eye) = prev.unwrap_or((frame.view_proj, frame.eye));
         let uniform = CloudUniform {
-            inv_view_proj: Mat4::inverse(&frame.view_proj).to_cols_array_2d(),
+            dir_from_ndc: ray_matrix(frame.view_proj).to_cols_array_2d(),
             eye: frame.eye.to_array(),
             planet_radius: PLANET_RADIUS,
             settings: [c.coverage, c.density, c.altitude, c.thickness],
+            look: [
+                c.cloud_type,
+                halton(jitter_index, 2) - 0.5,
+                halton(jitter_index, 3) - 0.5,
+                0.0,
+            ],
             wind: wind.to_array(),
             scale: c.scale,
             frame: view.frame.get(),
@@ -594,7 +683,11 @@ impl Clouds {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.march_pipeline);
+        pass.set_pipeline(
+            self.march_pipeline
+                .as_ref()
+                .expect("a view exists only after its pipeline"),
+        );
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, &view.march_groups[p], &[]);
         pass.draw(0..3, 0..1);
@@ -642,21 +735,53 @@ mod tests {
     fn quality_table() {
         let p = |q| cloud_params(q).map(|p| (p.steps, p.light_steps, p.block));
         assert_eq!(p(CloudQuality::Off), None);
-        assert_eq!(p(CloudQuality::Low), Some((32, 4, 4)));
-        assert_eq!(p(CloudQuality::Medium), Some((48, 5, 2)));
-        assert_eq!(p(CloudQuality::High), Some((64, 6, 1)));
+        assert_eq!(p(CloudQuality::Low), Some((32, 4, 8)));
+        assert_eq!(p(CloudQuality::Medium), Some((48, 4, 4)));
+        assert_eq!(p(CloudQuality::High), Some((64, 5, 4)));
     }
 
     #[test]
-    fn cloud_target_is_a_quarter_rounded_up() {
-        assert_eq!(cloud_size(2880, 1659), (720, 415));
-        assert_eq!(cloud_size(64, 64), (16, 16));
+    fn cloud_target_is_half_the_view_rounded_up() {
+        assert_eq!(cloud_size(2880, 1659), (1440, 830));
+        assert_eq!(cloud_size(64, 64), (32, 32));
         assert_eq!(cloud_size(1, 1), (1, 1));
     }
 
     #[test]
+    fn ray_matrix_gives_the_pixel_ray_without_the_eye() {
+        // A camera 1e5 m from the origin: the ray through the screen centre
+        // is the view direction, and a corner ray matches the projection.
+        let camera = melon_core::Camera {
+            eye: Vec3::new(1.0e5, 40.0, -3.0e4),
+            center: Vec3::new(1.0e5 + 3.0, 44.0, -3.0e4 + 4.0),
+            aspect: 1.5,
+            ..Default::default()
+        };
+        let m = ray_matrix(camera.view_proj());
+        let ray = |ndc: glam::Vec2| {
+            (m * Vec4::new(ndc.x, ndc.y, 1.0, 0.0))
+                .truncate()
+                .normalize()
+        };
+        let centre = ray(glam::Vec2::ZERO);
+        assert!(centre.dot(camera.forward()) > 0.99999, "{centre}");
+        let corner = ray(glam::Vec2::new(1.0, -1.0));
+        let want = camera.forward()
+            + camera.right() * (camera.fov_y_radians / 2.0).tan() * camera.aspect
+            - camera.right().cross(camera.forward()) * (camera.fov_y_radians / 2.0).tan();
+        assert!(corner.dot(want.normalize()) > 0.99999, "{corner} vs {want}");
+    }
+
+    #[test]
+    fn halton_is_in_range_and_spreads() {
+        let xs: Vec<f32> = (1..=16).map(|i| halton(i, 2)).collect();
+        assert!(xs.iter().all(|x| (0.0..1.0).contains(x)));
+        assert_eq!((xs[0], xs[1], xs[2]), (0.5, 0.25, 0.75));
+    }
+
+    #[test]
     fn uniform_sizes_match_the_shader_layout() {
-        assert_eq!(std::mem::size_of::<CloudUniform>(), 224);
+        assert_eq!(std::mem::size_of::<CloudUniform>(), 240);
         assert_eq!(std::mem::size_of::<CloudCompositeUniform>(), 16);
     }
 }

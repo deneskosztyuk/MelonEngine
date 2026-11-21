@@ -1,8 +1,11 @@
-// Volumetric clouds: one raymarch per texel of a quarter-resolution target
-// through a spherical shell above the camera (planet radius 6,360,000 m,
-// centre straight below the world origin). Output: rgb = in-scattered
+// Volumetric clouds through a spherical shell above the camera (planet radius
+// 6,360,000 m, centre straight below the world origin). The target is a
+// half-resolution history: each frame one pixel per block x block tile is
+// marched (Bayer order over frames, sub-pixel jitter per frame) and every
+// other pixel is reprojected from last frame. Output: rgb = in-scattered
 // radiance, a = transmittance; sky.wgsl composites it over the sky
-// (sky * a + rgb). Lighting is read only through `cloud_light`.
+// (sky * a + rgb). Lighting is read only through `cloud_light`; the march
+// itself is `march_segment` (no screen, haze or history logic).
 
 struct CameraUniform {
     view_proj: mat4x4f,
@@ -27,16 +30,21 @@ struct LightUniform {
 @group(0) @binding(1) var<uniform> light: LightUniform;
 
 struct CloudUniform {
-    inv_view_proj: mat4x4f,
+    // (ndc.xy, 1) -> world ray direction: the inverse of the rotation part of
+    // view_proj (no eye position in it, so a far eye keeps precise rays).
+    dir_from_ndc: mat4x4f,
     eye: vec3f,
     planet_radius: f32,
     // coverage, density, base altitude (m), thickness (m)
     settings: vec4f,
+    // cloud type (0 stratus .. 1 cumulus), sub-pixel jitter (x, y) of this
+    // frame in pixels, unused.
+    look: vec4f,
     // Wind offset in metres (x, z), shape scale, frame index.
     wind: vec2f,
     scale: f32,
     frame: u32,
-    // Size of the cloud target in texels.
+    // Size of the cloud target (= the view) in pixels.
     size: vec2f,
     steps: u32,
     light_steps: u32,
@@ -44,9 +52,9 @@ struct CloudUniform {
     prev_view_proj: mat4x4f,
     prev_eye: vec3f,
     history_valid: u32,
-    // 1, 2 or 4: a texel marches once in block * block frames.
+    // 1, 2, 4 or 8: a pixel marches once in block * block frames.
     block: u32,
-    // 1 when the frame has a depth prepass to skip covered texels with.
+    // 1 when the frame has a depth prepass to skip covered pixels with.
     has_depth: u32,
 };
 
@@ -56,7 +64,7 @@ struct CloudUniform {
 @group(1) @binding(3) var noise_sampler: sampler;
 @group(1) @binding(4) var<uniform> u: CloudUniform;
 // Last frame's result (rgb scatter, a transmittance) and the distance it
-// represents per texel (< 0: no data), and this frame's prepass depth.
+// represents per pixel (< 0: no data), and this frame's prepass depth.
 @group(1) @binding(5) var prev_tex: texture_2d<f32>;
 @group(1) @binding(6) var prev_dist: texture_2d<f32>;
 @group(1) @binding(7) var depth_tex: texture_depth_2d;
@@ -72,6 +80,11 @@ const DETAIL_TILE: f32 = 256.0;
 const EXTINCTION: f32 = 0.012;
 // Longest stretch of the shell one ray marches.
 const MAX_MARCH: f32 = 24000.0;
+// Clouds fade into the sky between these distances; past the end they are gone.
+const HAZE_START: f32 = 18000.0;
+const HAZE_END: f32 = 80000.0;
+// Share of a marched pixel's result in its history.
+const HISTORY_BLEND: f32 = 0.3;
 
 struct CloudLight {
     sun_dir: vec3f,
@@ -80,7 +93,11 @@ struct CloudLight {
     ambient_bottom: vec3f,
 };
 
-// The only place the march reads lighting.
+// The only place the march reads lighting. Sun and sky colours are the same
+// everywhere in the shell, so `march_segment` calls it once per segment (at
+// its origin), not per sample: a per-sample read would cost a uniform load
+// and a normalize for nothing. A physical sky replaces this one function and
+// may use `world_pos`.
 fn cloud_light(world_pos: vec3f) -> CloudLight {
     var l: CloudLight;
     let len = max(length(light.direction), 1e-4);
@@ -107,7 +124,10 @@ fn height_fraction(p: vec3f) -> f32 {
     return (h - u.settings.z) / u.settings.w;
 }
 
-fn density(p: vec3f, hf: f32, detail: f32) -> f32 {
+// `fine` in [0, 1] fades the fine octaves to their mean: a sample that stands
+// for a long stretch (a march step, a light march step) cannot resolve them,
+// and sampling them anyway only adds noise.
+fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     let coverage = u.settings.x;
     let wp = p.xz - u.wind;
     let weather = textureSampleLevel(weather_tex, noise_sampler, wp / (WEATHER_TILE * u.scale), 0.0);
@@ -116,17 +136,21 @@ fn density(p: vec3f, hf: f32, detail: f32) -> f32 {
     if (cov <= 0.0) {
         return 0.0;
     }
-    // Rounded bottom, thinner top; taller where the weather says so.
-    let top = mix(0.45, 1.0, weather.g);
+    // Vertical profile by cloud type: 0 = flat stratus sheet (one height
+    // everywhere), 1 = towering cumulus; taller where the weather map is
+    // heavy and shallower toward its edges, so blobs have no vertical walls.
+    let ctype = u.look.x;
+    let var_h = mix(0.5, weather.g, clamp(ctype * 2.0, 0.0, 1.0));
+    let top = clamp(mix(0.45, 1.0, var_h) * mix(0.4, 1.0, cov) * mix(0.45, 1.5, ctype), 0.1, 1.3);
     let grad = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(top * 0.6, top, hf));
     if (grad <= 0.0) {
         return 0.0;
     }
     let tile = BASE_TILE * u.scale;
     let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile, hf * u.settings.w / tile, wp.y / tile), 0.0);
-    // Far away a quarter-resolution texel spans more than the fine octaves:
-    // fade them to their mean so rows do not alias.
-    let lod = 1.0 - smoothstep(1500.0, 7000.0, distance(p, u.eye));
+    // Far away a pixel spans more than the fine octaves: fade them to their
+    // mean so they do not alias.
+    let lod = fine * (1.0 - smoothstep(1500.0, 7000.0, distance(p, u.eye)));
     let low = b.g * 0.625 + mix(0.17, b.b * 0.25 + b.a * 0.125, lod);
     var shape = clamp(remap(b.r, -(1.0 - low), 1.0, 0.0, 1.0), 0.0, 1.0) * grad;
     // Fuller where the weather says so; thin fringes elsewhere.
@@ -152,21 +176,17 @@ fn phase(cos_t: f32, k: f32) -> f32 {
     return mix(hg(cos_t, 0.8 * k), hg(cos_t, -0.3 * k), 0.3);
 }
 
+// The three multiple-scattering phase weights of a ray (octave n scatters
+// 0.5^n as wide with 0.5^n of the energy); constant along the ray.
+fn phase_octaves(cos_t: f32) -> vec3f {
+    return vec3f(phase(cos_t, 1.0), 0.5 * phase(cos_t, 0.5), 0.25 * phase(cos_t, 0.25));
+}
+
 // Sun light reaching a sample with optical depth `od` toward the sun: Beer
-// with three octaves of multiple scattering (each octave scatters wider and
-// extinguishes less).
-fn sun_scatter(od: f32, cos_t: f32) -> f32 {
-    var sum = 0.0;
-    var a = 1.0;
-    var b = 1.0;
-    var c = 1.0;
-    for (var n = 0; n < 3; n++) {
-        sum += a * phase(cos_t, b) * exp(-od * c);
-        a *= 0.5;
-        b *= 0.5;
-        c *= 0.3;
-    }
-    return sum;
+// with three octaves of multiple scattering (each octave extinguishes 0.3x
+// as much).
+fn sun_scatter(od: f32, ph: vec3f) -> f32 {
+    return ph.x * exp(-od) + ph.y * exp(-od * 0.3) + ph.z * exp(-od * 0.09);
 }
 
 // Optical depth from `p` toward the sun: short geometric steps, the last
@@ -174,17 +194,19 @@ fn sun_scatter(od: f32, cos_t: f32) -> f32 {
 fn light_optical_depth(p: vec3f, sun_dir: vec3f) -> f32 {
     var od = 0.0;
     var t = 0.0;
+    var step_len = 60.0;
     for (var i = 0u; i < u.light_steps; i++) {
-        var len = 60.0 * pow(1.9, f32(i));
+        var len = step_len;
         if (i + 1u == u.light_steps) {
             len = 2500.0;
         }
         let q = p + sun_dir * (t + len * 0.5);
         let hf = height_fraction(q);
         if (hf > 0.0 && hf < 1.0) {
-            od += density(q, hf, 0.0) * EXTINCTION * len;
+            od += density(q, hf, 0.0, 0.0) * EXTINCTION * len;
         }
         t += len;
+        step_len *= 1.9;
     }
     return od;
 }
@@ -245,16 +267,19 @@ fn shell_interval(ro: vec3f, rd: vec3f) -> vec2f {
     return vec2f(enter, leave);
 }
 
-// White-ish per-texel jitter (interleaved gradient noise left visible bands
-// at this resolution).
-fn ign(px: vec2f) -> f32 {
-    var v = vec3u(vec2u(floor(px)), u.frame % 64u) * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
-    v.y += v.z * v.x;
-    v.z += v.x * v.y;
-    v ^= v >> vec3u(16u);
-    v.x += v.y * v.z;
-    return f32(v.x >> 8u) / 16777216.0;
+// White per-pixel hash in [0, 1) (interleaved gradient noise left visible
+// bands), moved by the golden ratio every time the pixel marches so its
+// successive samples are spread out.
+fn pcg(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn pixel_jitter(px: vec2u) -> f32 {
+    let h = pcg(px.x + pcg(px.y + 0x9e3779b9u));
+    let turn = u.frame / (u.block * u.block);
+    return fract(f32(h >> 8u) / 16777216.0 + f32(turn) * 0.6180339);
 }
 
 struct VsOut {
@@ -270,66 +295,128 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
 }
 
 struct Marched {
+    // rgb scattered radiance, a transmittance.
     color: vec4f,
-    // Transmittance-weighted mean distance of the cloud the ray met.
+    // Transmittance-weighted mean distance of the cloud the ray met (the
+    // middle of the segment when it met none).
     dist: f32,
 };
 
-fn march(ro: vec3f, rd: vec3f, px: vec2f) -> Marched {
+// Marches the ray from `t_min` to `t_max` through the shell: (scatter,
+// transmittance) and the mean cloud distance. No screen, haze or history
+// logic: a depth-limited march, cloud shadows (a ground point toward the sun)
+// or a probe's march are the same call. `jitter` in [0, 1) offsets the sample
+// positions within their steps.
+fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32) -> Marched {
     var out: Marched;
+    let len = t_max - t_min;
     out.color = vec4f(0.0, 0.0, 0.0, 1.0);
-    // No cloud: the history reprojects as if it sat far away.
-    out.dist = 100000.0;
-
-    let span = shell_interval(ro, rd);
-    let t0 = span.x;
-    let len = min(span.y - span.x, MAX_MARCH);
-    if (len <= 0.0 || (rd.y <= 0.0 && ro.y < u.settings.z)) {
+    out.dist = t_min + len * 0.5;
+    if (len <= 0.0) {
         return out;
     }
-
     let l = cloud_light(ro);
+    // Below the horizon or in the planet's shadow the sun adds nothing: no
+    // light march, no phase.
+    let lit = any(l.sun_radiance > vec3f(0.0));
     let cos_t = dot(rd, l.sun_dir);
-    let steps = max(u.steps, 1u);
-    let dt = len / f32(steps);
-    var t = t0 + dt * ign(px);
+    let ph = phase_octaves(cos_t);
+    let powder_mix = 0.5 * (1.0 - clamp(cos_t, 0.0, 1.0));
+    // Coarse steps (growing from 0.5x to 1.5x the mean, which is len / steps)
+    // cross empty space; the first dense sample backs up half a coarse step
+    // and from there on fine steps (sized so a sample absorbs about 0.4,
+    // never longer than a coarse one) integrate the cloud until three empty
+    // samples in a row. The light march is redone every 90 m only.
+    let dt_mean = len / f32(max(u.steps, 1u));
+    var t = t_min + jitter * dt_mean * 0.5;
+    var fine = false;
+    var fine_dt = 8.0;
+    var empty_run = 0u;
+    var od_sun = 0.0;
+    var t_light = -1.0e9;
     var trans = 1.0;
     var radiance = vec3f(0.0);
     var dist_sum = 0.0;
     var weight_sum = 0.0;
-    let end = t0 + len;
-    for (var i = 0u; i < steps; i++) {
-        if (trans < 0.01 || t > end) {
+    for (var k = 0u; k < u.steps + u.steps / 2u; k++) {
+        if (trans < 0.01 || t >= t_max) {
             break;
         }
+        let dt_coarse = dt_mean * mix(0.5, 1.5, (t - t_min) / len);
+        let dt = select(dt_coarse, min(fine_dt, dt_coarse), fine);
         let p = ro + rd * t;
         let hf = height_fraction(p);
-        let d = select(0.0, density(p, hf, 1.0), hf > 0.0 && hf < 1.0);
-        if (d < 0.002) {
-            // Empty space: step on faster.
-            t += dt * 2.0;
+        var d = 0.0;
+        if (hf > 0.0 && hf < 1.0) {
+            d = density(p, hf, 1.0, 1.0 - smoothstep(40.0, 200.0, dt));
+        }
+        if (!fine) {
+            if (d >= 0.002) {
+                fine = true;
+                empty_run = 0u;
+                t = max(t - dt_coarse * 0.5, t_min);
+            } else {
+                t += dt_coarse;
+            }
             continue;
         }
+        if (d < 0.002) {
+            empty_run += 1u;
+            if (empty_run >= 3u) {
+                fine = false;
+            }
+            t += dt;
+            continue;
+        }
+        empty_run = 0u;
         let od = d * EXTINCTION * dt;
-        let od_sun = light_optical_depth(p, l.sun_dir);
-        // Powder darkens thin sun-facing edges, mostly when looking away from the sun.
-        let powder = 1.0 - exp(-od_sun * 2.0);
-        let sun = l.sun_radiance * sun_scatter(od_sun, cos_t) * mix(1.0, powder, 0.5 * (1.0 - clamp(cos_t, 0.0, 1.0)));
+        var sun = vec3f(0.0);
+        if (lit) {
+            if (t - t_light > 180.0) {
+                od_sun = light_optical_depth(p, l.sun_dir);
+                t_light = t;
+            }
+            // Powder darkens thin sun-facing edges, mostly when looking away from the sun.
+            let powder = 1.0 - exp(-od_sun * 2.0);
+            sun = l.sun_radiance * sun_scatter(od_sun, ph) * mix(1.0, powder, powder_mix);
+        }
         let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.35, 1.0, clamp(hf, 0.0, 1.0));
         let absorbed = 1.0 - exp(-od);
         radiance += trans * absorbed * (sun + ambient);
         dist_sum += t * trans * absorbed;
         weight_sum += trans * absorbed;
         trans *= 1.0 - absorbed;
+        fine_dt = clamp(0.6 / (d * EXTINCTION), 8.0, 400.0);
         t += dt;
     }
-
-    // Far clouds melt into the sky colour of their direction.
-    let haze = smoothstep(18000.0, 80000.0, t0);
-    radiance *= 1.0 - haze;
-    trans = mix(trans, 1.0, haze);
     out.color = vec4f(min(radiance, vec3f(60000.0)), clamp(trans, 0.0, 1.0));
-    out.dist = select(t0 + len * 0.5, dist_sum / max(weight_sum, 1e-6), weight_sum > 0.01);
+    if (weight_sum > 0.01) {
+        out.dist = dist_sum / weight_sum;
+    }
+    return out;
+}
+
+fn march_segment(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32) -> vec4f {
+    return march_segment_dist(ro, rd, t_min, t_max, jitter).color;
+}
+
+// What the camera sees along `rd`: the shell interval, the march and the
+// distance haze. Far clouds melt into the sky colour of their direction.
+fn march_sky(ro: vec3f, rd: vec3f, jitter: f32) -> Marched {
+    var out: Marched;
+    out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+    // No cloud: the history reprojects as if it sat far away.
+    out.dist = 100000.0;
+    let span = shell_interval(ro, rd);
+    let t0 = span.x;
+    let len = min(span.y - span.x, MAX_MARCH);
+    // Past the haze end the result would fade to nothing anyway.
+    if (len <= 0.0 || t0 >= HAZE_END) {
+        return out;
+    }
+    out = march_segment_dist(ro, rd, t0, t0 + len, jitter);
+    let haze = smoothstep(HAZE_START, HAZE_END, t0);
+    out.color = vec4f(out.color.rgb * (1.0 - haze), mix(out.color.a, 1.0, haze));
     return out;
 }
 
@@ -339,32 +426,42 @@ fn bayer2(p: vec2u) -> u32 {
     return 2u * (a ^ b) + b;
 }
 
-// Position of a texel in the update order of a block x block tile.
-fn update_slot(texel: vec2u, block: u32) -> u32 {
-    if (block >= 4u) {
-        return 4u * bayer2(texel) + bayer2(texel >> vec2u(1u));
+// Position of a pixel in the update order of a block x block tile (block a
+// power of two). Consecutive slots are far apart on screen.
+fn update_slot(px: vec2u, block: u32) -> u32 {
+    let levels = firstTrailingBit(block);
+    var slot = 0u;
+    var weight = 1u;
+    for (var j = 0u; j < levels; j++) {
+        slot += weight * bayer2(px >> vec2u(levels - 1u - j));
+        weight *= 4u;
     }
-    if (block == 2u) {
-        return bayer2(texel);
-    }
-    return 0u;
+    return slot;
 }
 
-// Whether the prepass saw geometry over this texel and the ones around it
-// (the upsample reads a 3 x 3 neighbourhood): the sky shows none of it.
-fn covered(texel: vec2i) -> bool {
-    // 2 x 2 gathers over the 12 x 12 pixels around the texel's 4 x 4 block.
+// Whether the prepass saw geometry over this pixel and the ones around it
+// (the sky's bilinear upsample and the history's taps reach one pixel away):
+// the sky shows none of it. The depth is `r` times the size of this target.
+fn covered(px: vec2i) -> bool {
     let dims = vec2f(textureDimensions(depth_tex));
-    let base = vec2f(texel * 4 - vec2i(4));
-    for (var y = 0; y < 6; y++) {
-        for (var x = 0; x < 6; x++) {
-            let uv = (base + vec2f(f32(x), f32(y)) * 2.0 + 1.0) / dims;
+    let r = max(i32(round(dims.x / u.size.x)), 1);
+    // 2 x 2 gathers over the 3 r x 3 r depth pixels of the 3 x 3 neighbourhood.
+    let n = (3 * r + 1) / 2;
+    let base = vec2f(px * r - vec2i(r) + vec2i(1));
+    for (var y = 0; y < n; y++) {
+        for (var x = 0; x < n; x++) {
+            let uv = (base + vec2f(f32(x), f32(y)) * 2.0) / dims;
             if (any(textureGather(depth_tex, history_sampler, uv) >= vec4f(1.0))) {
                 return false;
             }
         }
     }
     return true;
+}
+
+fn ray_dir(pix: vec2f) -> vec3f {
+    let ndc = vec2f(pix.x / u.size.x * 2.0 - 1.0, 1.0 - pix.y / u.size.y * 2.0);
+    return normalize((u.dir_from_ndc * vec4f(ndc, 1.0, 0.0)).xyz);
 }
 
 struct FsOut {
@@ -375,24 +472,21 @@ struct FsOut {
 @fragment
 fn fs_march(in: VsOut) -> FsOut {
     var out: FsOut;
-    let texel = vec2i(in.clip_pos.xy);
-    if (u.has_depth != 0u && covered(texel)) {
+    let px = vec2i(in.clip_pos.xy);
+    let rd = ray_dir(in.clip_pos.xy);
+    // Looking down from under the layer: nothing to see, nothing to keep.
+    if (rd.y <= 0.0 && u.eye.y < u.settings.z) {
         out.color = vec4f(0.0, 0.0, 0.0, 1.0);
-        out.dist = -1.0;
+        out.dist = 100000.0;
         return out;
     }
-    let uv = in.clip_pos.xy / u.size;
-    let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let near = u.inv_view_proj * vec4f(ndc, 0.0, 1.0);
-    let mid = u.inv_view_proj * vec4f(ndc, 0.5, 1.0);
-    let rd = normalize(mid.xyz / mid.w - near.xyz / near.w);
 
-    // Where the point this texel showed last frame was on screen.
+    // Where the point this pixel showed last frame was on screen.
     var have = false;
     var history = vec4f(0.0, 0.0, 0.0, 1.0);
     var dist = 0.0;
     if (u.history_valid != 0u) {
-        dist = textureLoad(prev_dist, texel, 0).r;
+        dist = textureLoad(prev_dist, px, 0).r;
         let clip = u.prev_view_proj * vec4f(u.eye + rd * dist, 1.0);
         if (dist >= 0.0 && clip.w > 0.0) {
             let puv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
@@ -402,14 +496,20 @@ fn fs_march(in: VsOut) -> FsOut {
             }
         }
     }
-    let turn = update_slot(vec2u(texel), u.block) == u.frame % (u.block * u.block);
+    let turn = update_slot(vec2u(px), u.block) == u.frame % (u.block * u.block);
     if (have && !turn) {
         out.color = history;
         out.dist = dist;
         return out;
     }
-    let m = march(u.eye, rd, in.clip_pos.xy);
-    out.color = select(m.color, mix(history, m.color, 0.05), have);
+    if (u.has_depth != 0u && covered(px)) {
+        out.color = vec4f(0.0, 0.0, 0.0, 1.0);
+        out.dist = -1.0;
+        return out;
+    }
+    // The marched ray goes through this frame's jittered point of the pixel.
+    let m = march_sky(u.eye, ray_dir(in.clip_pos.xy), pixel_jitter(vec2u(px)));
+    out.color = select(m.color, mix(history, m.color, HISTORY_BLEND), have);
     out.dist = m.dist;
     return out;
 }

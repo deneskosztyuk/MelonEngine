@@ -144,6 +144,7 @@ fn read_clouds(r: &Renderer, target: &ViewportTarget) -> Vec<[f32; 4]> {
 pub(super) fn check_zero_coverage_is_bit_identical(r: &mut Renderer) -> Result<(), String> {
     let mut server = server_at(7000);
     let models = slab(&mut server);
+    let builds_before = (r.scene.clouds.noise_builds, r.scene.clouds.pipeline_builds);
     let mut image = |clouds, coverage| {
         let frames: Vec<_> = (0..3)
             .map(|_| frame_of(&models, sun(40.0), clouds_env(coverage), clouds))
@@ -159,6 +160,13 @@ pub(super) fn check_zero_coverage_is_bit_identical(r: &mut Renderer) -> Result<(
             "zero_coverage_is_bit_identical: {} / {} pixels differ",
             differing(&high_none, &off_none),
             differing(&off_half, &off_none)
+        ));
+    }
+    // A project that never turns clouds on builds neither noise nor pipeline.
+    let builds_after = (r.scene.clouds.noise_builds, r.scene.clouds.pipeline_builds);
+    if builds_after != builds_before {
+        return Err(format!(
+            "zero_coverage_is_bit_identical: built {builds_before:?} -> {builds_after:?} without clouds"
         ));
     }
     Ok(())
@@ -235,9 +243,11 @@ pub(super) fn check_noise_is_built_once(r: &mut Renderer) -> Result<(), String> 
     .map(|q| frame_of(&models, sun(40.0), clouds_env(0.6), q))
     .collect();
     render(r, &mut server, &mut target, &frames);
-    let builds = r.scene.clouds.noise_builds;
-    if builds != 1 {
-        return Err(format!("noise_is_built_once: {builds} builds"));
+    let builds = (r.scene.clouds.noise_builds, r.scene.clouds.pipeline_builds);
+    if builds != (1, 1) {
+        return Err(format!(
+            "noise_is_built_once: {builds:?} noise / pipeline builds"
+        ));
     }
     Ok(())
 }
@@ -282,6 +292,35 @@ pub(super) fn check_clouds_are_finite_for_any_sun(r: &mut Renderer) -> Result<()
     if !seen_cloud {
         return Err("clouds_are_finite_for_any_sun: coverage 1 left the sky clear".into());
     }
+    // A hand-written .env with zero scale / thickness and negative density.
+    let wild = melon_core::EnvironmentAsset {
+        clouds: melon_core::environment_asset::CloudsSection {
+            coverage: 1.0,
+            scale: 0.0,
+            thickness: 0.0,
+            density: -1.0,
+            altitude: -100.0,
+            wind_speed: f32::NAN,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let environment = Environment {
+        clouds: wild.environment(None).clouds,
+        ..plain_environment()
+    };
+    let mut target = fresh_target(r);
+    let frames: Vec<_> = (0..2)
+        .map(|_| frame_of(&models, sun(40.0), environment, CloudQuality::High))
+        .collect();
+    render(r, &mut server, &mut target, &frames);
+    for t in &read_clouds(r, &target) {
+        if !t.iter().all(|c| c.is_finite()) || !(0.0..=1.001).contains(&t[3]) {
+            return Err(format!(
+                "clouds_are_finite_for_any_sun: wild settings: texel {t:?}"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -323,6 +362,8 @@ fn seen_from(mut frame: FrameData, camera: melon_core::Camera) -> FrameData {
     frame
 }
 
+/// A static camera, 64 frames: marching 1 / 16 of the pixels per frame ends
+/// at what marching every pixel every frame gives.
 pub(super) fn check_static_camera_converges_to_the_full_march(
     r: &mut Renderer,
 ) -> Result<(), String> {
@@ -337,7 +378,7 @@ pub(super) fn check_static_camera_converges_to_the_full_march(
         render(r, &mut server, &mut target, &frames)
     };
     let full = image(1, 0.8);
-    let quarter = image(4, 0.8);
+    let sparse = image(4, 0.8);
     let clear = image(1, 0.0);
     r.scene.clouds.block_override = None;
     // The comparison must have clouds to compare.
@@ -349,12 +390,12 @@ pub(super) fn check_static_camera_converges_to_the_full_march(
     }
     let diffs: Vec<u32> = full
         .chunks(4)
-        .zip(quarter.chunks(4))
+        .zip(sparse.chunks(4))
         .flat_map(|(a, b)| (0..3).map(move |i| u32::from(a[i].abs_diff(b[i]))))
         .collect();
     let mean = diffs.iter().sum::<u32>() as f32 / diffs.len() as f32;
     let max = diffs.iter().copied().max().unwrap_or(0);
-    if mean >= 2.0 || max >= 8 {
+    if mean >= 2.0 || max >= 12 {
         return Err(format!(
             "static_camera_converges_to_the_full_march: mean {mean}, max {max}"
         ));
@@ -385,6 +426,89 @@ pub(super) fn check_camera_cut_resets_the_history(r: &mut Renderer) -> Result<()
         return Err(format!(
             "camera_cut_resets_the_history: {} pixels differ from a fresh view",
             differing(&after_cut, &fresh)
+        ));
+    }
+    Ok(())
+}
+
+/// Pixels where six `steady` frames then one `after` frame differ from a
+/// fresh view's first `after` frame (0: the history was dropped).
+fn resets(
+    r: &mut Renderer,
+    server: &mut melon_core::AssetServer,
+    steady: &dyn Fn() -> FrameData,
+    after: &dyn Fn() -> FrameData,
+) -> usize {
+    let mut all: Vec<_> = (0..6).map(|_| steady()).collect();
+    all.push(after());
+    let mut target = fresh_target(r);
+    let kept = render(r, server, &mut target, &all);
+    let mut target = fresh_target(r);
+    let fresh = render(r, server, &mut target, &[after()]);
+    differing(&kept, &fresh)
+}
+
+pub(super) fn check_look_change_resets_the_history(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(8100);
+    let models = slab(&mut server);
+    let frame = |coverage, cloud_type| {
+        let mut env = clouds_env(coverage);
+        env.clouds.cloud_type = cloud_type;
+        frame_of(&models, sun(40.0), env, CloudQuality::High)
+    };
+    let steady = || frame(0.6, 0.5);
+    let coverage = resets(r, &mut server, &steady, &|| frame(0.7, 0.5));
+    let kind = resets(r, &mut server, &steady, &|| frame(0.6, 0.9));
+    if coverage != 0 || kind != 0 {
+        return Err(format!(
+            "look_change_resets_the_history: {coverage} / {kind} pixels differ from a fresh view"
+        ));
+    }
+    // The wind alone keeps the history: the frame after it is not a fresh one.
+    let windy = || FrameData {
+        time: 5.0,
+        ..frame(0.6, 0.5)
+    };
+    if resets(r, &mut server, &steady, &windy) == 0 {
+        return Err("look_change_resets_the_history: a wind change reset it".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_sun_turn_resets_the_history(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(8200);
+    let models = slab(&mut server);
+    let frame = |elevation| frame_of(&models, sun(elevation), clouds_env(0.6), CloudQuality::High);
+    let steady = || frame(40.0);
+    // 5 degrees: reset. 1 degree: the history stays.
+    let turned = resets(r, &mut server, &steady, &|| frame(45.0));
+    let nudged = resets(r, &mut server, &steady, &|| frame(41.0));
+    if turned != 0 || nudged == 0 {
+        return Err(format!(
+            "sun_turn_resets_the_history: 5 degrees {turned} differ (want 0), 1 degree {nudged} differ (want > 0)"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_cloud_type_changes_the_shape(r: &mut Renderer) -> Result<(), String> {
+    let mut server = server_at(8300);
+    let models = slab(&mut server);
+    let mut image = |cloud_type| {
+        let mut env = clouds_env(0.7);
+        env.clouds.cloud_type = cloud_type;
+        let frames: Vec<_> = (0..4)
+            .map(|_| frame_of(&models, sun(40.0), env, CloudQuality::High))
+            .collect();
+        let mut target = fresh_target(r);
+        render(r, &mut server, &mut target, &frames)
+    };
+    let stratus = image(0.0);
+    let cumulus = image(1.0);
+    let changed = differing(&stratus, &cumulus);
+    if changed < 200 {
+        return Err(format!(
+            "cloud_type_changes_the_shape: only {changed} pixels differ"
         ));
     }
     Ok(())

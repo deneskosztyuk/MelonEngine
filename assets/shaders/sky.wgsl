@@ -40,7 +40,7 @@ struct IblUniform {
 @group(0) @binding(8) var ibl_specular: texture_2d<f32>;
 @group(0) @binding(9) var ibl_sampler: sampler;
 
-// The clouds' quarter-resolution result (rgb = scattered radiance, a =
+// The clouds' half-resolution result (rgb = scattered radiance, a =
 // transmittance); `enabled` = 0 in views without clouds (stand-in group).
 struct CloudComposite {
     enabled: u32,
