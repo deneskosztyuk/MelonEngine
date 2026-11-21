@@ -42,6 +42,7 @@ pub mod player_settings;
 pub mod project_settings;
 pub mod quality_settings;
 pub mod scene;
+pub mod spin_slider;
 pub mod theme;
 pub mod thumbnails;
 mod toolbar_icon;
