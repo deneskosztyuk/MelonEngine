@@ -76,7 +76,7 @@ const NO_DATA: f32 = -2.0;
 // Noise tile edges in metres at scale 1 (the weather period is what
 // `wind_offset` wraps by; the others divide it).
 const WEATHER_TILE: f32 = 32768.0;
-const BASE_TILE: f32 = 2048.0;
+const BASE_TILE: f32 = 1024.0;
 const DETAIL_TILE: f32 = 256.0;
 // Extinction per metre at density 1.
 const EXTINCTION: f32 = 0.012;
@@ -107,9 +107,12 @@ fn cloud_light(world_pos: vec3f) -> CloudLight {
     // The planet's shadow: the sun fades out as it sets.
     let sun_up = smoothstep(-0.06, 0.02, l.sun_dir.y);
     // As the mesh shader: a white wall facing the sun shows (1 - ambient) * color.
-    l.sun_radiance = PI * (1.0 - light.ambient) * light.color * sun_up;
-    l.ambient_top = 2.0 * light.ambient * light.sky_color;
-    l.ambient_bottom = 2.0 * light.ambient * light.ground_color;
+    l.sun_radiance = 1.8 * PI * (1.0 - light.ambient) * light.color * sun_up;
+    // The sky light of a low sun is mostly its own colour scattered: tint the
+    // ambient toward it so shaded cloud bodies read orange-brown, not grey.
+    let tint = mix(vec3f(1.0), light.color / max(max(light.color.r, light.color.g), max(light.color.b, 1e-3)), 0.7 * sun_up);
+    l.ambient_top = 2.0 * light.ambient * light.sky_color * tint;
+    l.ambient_bottom = 2.0 * light.ambient * light.ground_color * tint;
     return l;
 }
 
@@ -136,7 +139,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     // bends the weather's straight lattice lines; the tile itself is 32 km,
     // so little of it repeats within the 24 km march range.
     let k = 6.2831853 / (WEATHER_TILE * u.scale);
-    let warp = 600.0 * u.scale * vec2f(sin(wp.y * k * 13.0), sin(wp.x * k * 11.0));
+    let warp = 250.0 * u.scale * vec2f(sin(wp.y * k * 13.0), sin(wp.x * k * 11.0));
     let weather = textureSampleLevel(weather_tex, noise_sampler, (wp + warp) / (WEATHER_TILE * u.scale), 0.0);
     let threshold = 0.95 - 0.95 * coverage;
     let cov = smoothstep(threshold, threshold + 0.25, weather.r);
@@ -150,7 +153,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     // share a silhouette.
     let ctype = clamp(u.look.x + (weather.b - 0.5) * 0.4, 0.0, 1.0);
     let var_h = mix(0.5, weather.g, clamp(ctype * 2.0, 0.0, 1.0));
-    let top = clamp(mix(0.45, 1.0, var_h) * mix(0.4, 1.0, cov) * mix(0.45, 1.5, ctype) * mix(0.8, 1.15, weather.a), 0.1, 1.3);
+    let top = clamp(mix(0.45, 1.0, var_h) * mix(0.4, 1.0, cov) * mix(0.45, 1.1, ctype) * mix(0.8, 1.15, weather.a), 0.1, 0.85);
     let grad = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(top * 0.6, top, hf));
     if (grad <= 0.0) {
         return 0.0;
@@ -163,18 +166,25 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     // Far away a pixel spans more than the fine octaves: fade them to their
     // mean so they do not alias.
     let lod = fine * (1.0 - smoothstep(1500.0, 7000.0, distance(p, u.eye)));
-    let low = b.g * 0.625 + mix(0.17, b.b * 0.25 + b.a * 0.125, lod);
-    var shape = clamp(remap(b.r, -(1.0 - low), 1.0, 0.0, 1.0), 0.0, 1.0) * grad;
-    // Fuller where the weather says so; thin fringes elsewhere.
-    shape = clamp(remap(shape, mix(0.75, 0.2, cov), 1.0, 0.0, 1.0), 0.0, 1.0);
-    if (detail > 0.0 && shape > 0.0) {
+    // The noise carves the shape: the height profile only scales it, so the
+    // top breaks into lobes and the base stays flatter.
+    let n0 = mix(b.r * 0.7 + b.g * 0.3, b.r * 0.5 + b.g * 0.25 + b.b * 0.15 + b.a * 0.1, lod);
+    let thr = mix(0.55, 0.3, cov);
+    let n = clamp((n0 - 0.3) * 1.6, 0.0, 1.0);
+    var s = n * grad;
+    // Erosion only where the base is near the cloud's edge (deep inside and
+    // in clear air the detail would change nothing): the detail pushes the
+    // threshold around, so the edge breaks into small billows.
+    if (detail > 0.0 && s > thr - 0.1 && s < thr + 0.35) {
         let dt = DETAIL_TILE * u.scale;
-        let d = textureSampleLevel(detail_tex, noise_sampler, vec3f(wp.x / dt, hf * u.settings.w / dt, wp.y / dt), 0.0);
+        let q = vec3f(wp.x / dt, hf * u.settings.w / dt, wp.y / dt) + (b.gba - 0.4) * 0.35;
+        let d = textureSampleLevel(detail_tex, noise_sampler, q, 0.0);
         let fbm = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
         // Wispy at the base, billowy at the top.
         let erode = mix(fbm, 1.0 - fbm, clamp(hf * 3.0, 0.0, 1.0));
-        shape = clamp(remap(shape, erode * 0.35 * detail * lod, 1.0, 0.0, 1.0), 0.0, 1.0);
+        s -= (erode - 0.3) * 0.5 * detail * lod;
     }
+    let shape = clamp(remap(s, thr, thr + 0.25, 0.0, 1.0), 0.0, 1.0);
     // Weather fringes fade in: a sliver of coverage must not give a small hard-edged block.
     return shape * smoothstep(0.0, 0.25, cov) * u.settings.y;
 }
@@ -192,14 +202,14 @@ fn phase(cos_t: f32, k: f32) -> f32 {
 // The three multiple-scattering phase weights of a ray (octave n scatters
 // 0.5^n as wide with 0.5^n of the energy); constant along the ray.
 fn phase_octaves(cos_t: f32) -> vec3f {
-    return vec3f(phase(cos_t, 1.0), 0.5 * phase(cos_t, 0.5), 0.25 * phase(cos_t, 0.25));
+    return vec3f(phase(cos_t, 1.0), 0.3 * phase(cos_t, 0.5), 0.12 * phase(cos_t, 0.25));
 }
 
 // Sun light reaching a sample with optical depth `od` toward the sun: Beer
 // with three octaves of multiple scattering (each octave extinguishes 0.3x
 // as much).
 fn sun_scatter(od: f32, ph: vec3f) -> f32 {
-    return ph.x * exp(-od) + ph.y * exp(-od * 0.3) + ph.z * exp(-od * 0.09);
+    return ph.x * exp(-od) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15);
 }
 
 // Optical depth from `p` toward the sun: short geometric steps, the last
@@ -361,7 +371,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
         let hf = height_fraction(p);
         var d = 0.0;
         if (hf > 0.0 && hf < 1.0) {
-            d = density(p, hf, 1.0, 1.0 - smoothstep(40.0, 200.0, dt));
+            d = density(p, hf, 1.0, 1.0 - smoothstep(100.0, 300.0, dt));
         }
         if (!fine) {
             if (d >= 0.002) {
@@ -390,7 +400,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
                 t_light = t;
             }
             // Powder darkens thin sun-facing edges, mostly when looking away from the sun.
-            let powder = 1.0 - exp(-od_sun * 2.0);
+            let powder = mix(0.45, 1.0, 1.0 - exp(-od_sun * 2.0));
             sun = l.sun_radiance * sun_scatter(od_sun, ph) * mix(1.0, powder, powder_mix);
         }
         let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.35, 1.0, clamp(hf, 0.0, 1.0));
@@ -399,7 +409,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
         dist_sum += t * trans * absorbed;
         weight_sum += trans * absorbed;
         trans *= 1.0 - absorbed;
-        fine_dt = clamp(1.0 / (d * EXTINCTION), 12.0, 400.0);
+        fine_dt = clamp(1.0 / (d * EXTINCTION), 12.0, select(480.0, 160.0, u.steps >= 32u));
         t += dt;
     }
     out.color = vec4f(min(radiance, vec3f(60000.0)), clamp(trans, 0.0, 1.0));
