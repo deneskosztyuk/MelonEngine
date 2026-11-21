@@ -365,7 +365,10 @@ fn setting_row(
                 if let Some(color) = pass_color(setting) {
                     ui.painter().rect_filled(rect, 2, color);
                 }
-                ui.label(name(setting));
+                let label = ui.label(name(setting));
+                if let Some(text) = help(setting) {
+                    label.on_hover_text(text);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut index = selected(shown, setting);
                     egui::ComboBox::from_id_salt(("quality_setting", setting_id(setting)))
@@ -431,6 +434,19 @@ fn name(setting: QualitySetting) -> &'static str {
         QualitySetting::ShadowedLights => "Shadowed lights",
         QualitySetting::LocalShadowSize => "Light shadow atlas",
         QualitySetting::Clouds => "Clouds",
+    }
+}
+
+/// Hover text of a row, for the settings that need more than their name.
+fn help(setting: QualitySetting) -> Option<&'static str> {
+    match setting {
+        QualitySetting::Clouds => Some(
+            "Volumetric clouds, drawn over the sky only.
+             Off: none. Low: 32 march steps, a pixel refreshed every 64 frames.
+             Medium: 48 steps, every 16 frames. High: 64 steps, 5 light steps, every 16 frames.
+             Clouds also need clouds.coverage above 0 in the scene's environment (.env).",
+        ),
+        _ => None,
     }
 }
 
@@ -620,6 +636,20 @@ fn cost_caption(t: &RenderTimings) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_clouds_row_has_help_naming_the_coverage_requirement() {
+        for setting in QualitySetting::ALL {
+            let text = help(setting);
+            assert_eq!(text.is_some(), setting == QualitySetting::Clouds);
+            if let Some(text) = text {
+                assert!(text.contains("clouds.coverage"));
+                for level in ["Low", "Medium", "High"] {
+                    assert!(text.contains(level));
+                }
+            }
+        }
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let dir =
