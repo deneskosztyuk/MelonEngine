@@ -10657,6 +10657,7 @@ mod tests {
             Box::new(clouds::check_clouds_are_finite_for_any_sun),
             Box::new(clouds::check_thumbnail_draws_no_clouds),
             Box::new(clouds::check_static_camera_converges_to_the_full_march),
+            Box::new(clouds::check_still_sky_does_not_shimmer),
             Box::new(clouds::check_camera_cut_resets_the_history),
             Box::new(clouds::check_look_change_resets_the_history),
             Box::new(clouds::check_sun_turn_resets_the_history),

@@ -91,7 +91,8 @@ fn cs_base(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let p = (vec3f(id) + 0.5) / vec3f(dim);
-    let perlin = (perlin3(p, 4, 1u) * 0.625 + perlin3(p, 8, 2u) * 0.25 + perlin3(p, 16, 3u) * 0.125) * 0.5 + 0.5;
+    // Periods 2 to 16 over the 1 km tile: 500 m lobes down to 60 m billows.
+    let perlin = (perlin3(p, 2, 21u) * 0.4 + perlin3(p, 4, 1u) * 0.3 + perlin3(p, 8, 2u) * 0.2 + perlin3(p, 16, 3u) * 0.1) * 0.5 + 0.5;
     let w4 = worley3(p, 4, 4u);
     let w8 = worley3(p, 8, 5u);
     let w16 = worley3(p, 16, 6u);

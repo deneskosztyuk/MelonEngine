@@ -38,7 +38,7 @@ struct CloudUniform {
     // coverage, density, base altitude (m), thickness (m)
     settings: vec4f,
     // cloud type (0 stratus .. 1 cumulus), sub-pixel jitter (x, y) of this
-    // frame in pixels, unused.
+    // frame in pixels (unused by the march), unused.
     look: vec4f,
     // Wind offset in metres (x, z), shape scale, frame index.
     wind: vec2f,
@@ -85,8 +85,13 @@ const MAX_MARCH: f32 = 24000.0;
 // Clouds fade into the sky between these distances; past the end they are gone.
 const HAZE_START: f32 = 18000.0;
 const HAZE_END: f32 = 80000.0;
-// Share of a marched pixel's result in its history.
-const HISTORY_BLEND: f32 = 0.3;
+// Smallest share of a marched pixel's result in its history: the pixel's n-th
+// march since a reset weighs 1 / n (a running mean of its jittered samples,
+// so a still sky converges fast and then stops shimmering), down to this.
+const HISTORY_BLEND: f32 = 0.15;
+const SHADOW_FLOOR: f32 = 0.05;
+// Shortest mean march step in metres (see `march_segment_dist`).
+const MIN_STEP: f32 = 210.0;
 
 struct CloudLight {
     sun_dir: vec3f,
@@ -164,7 +169,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     let tile = BASE_TILE * u.scale;
     // The base noise tile is 1 km: offset it per weather cell so its repeats
     // do not line up.
-    let boff = vec2f(weather.a, weather.b) * 5.0;
+    let boff = vec2f(weather.a, weather.b) * 0.4;
     let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile + boff.x, hf * u.settings.w / tile, wp.y / tile + boff.y), 0.0);
     // Far away a pixel spans more than the fine octaves: fade them to their
     // mean so they do not alias.
@@ -185,7 +190,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
         let fbm = d.r * 0.7 + d.g * 0.3;
         // Wispy at the base, billowy at the top.
         let erode = mix(fbm, 1.0 - fbm, clamp(hf * 3.0, 0.0, 1.0));
-        s -= (erode - 0.3) * 0.32 * detail * lod;
+        s -= (erode - 0.3) * 0.22 * detail * lod;
     }
     let shape = clamp(remap(s, thr, thr + 0.25, 0.0, 1.0), 0.0, 1.0);
     // Weather fringes fade in: a sliver of coverage must not give a small hard-edged block.
@@ -205,14 +210,17 @@ fn phase(cos_t: f32, k: f32) -> f32 {
 // The three multiple-scattering phase weights of a ray (octave n scatters
 // 0.5^n as wide with 0.5^n of the energy); constant along the ray.
 fn phase_octaves(cos_t: f32) -> vec3f {
-    return vec3f(phase(cos_t, 1.0), 0.4 * phase(cos_t, 0.5), 0.2 * phase(cos_t, 0.25));
+    return vec3f(phase(cos_t, 1.0), 0.65 * phase(cos_t, 0.5), 0.4 * phase(cos_t, 0.25));
 }
 
 // Sun light reaching a sample with optical depth `od` toward the sun: Beer
 // with three octaves of multiple scattering (each octave extinguishes 0.3x
 // as much).
 fn sun_scatter(od: f32, ph: vec3f) -> f32 {
-    return ph.x * (exp(-od) + 1.2 * exp(-od * 4.0)) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15);
+    return ph.x * (exp(-od) + 1.2 * exp(-od * 4.0)) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15)
+        // Isotropic floor of the light scattered around inside the body, so
+        // a shadowed billow never goes dark.
+        + SHADOW_FLOOR * exp(-od * 0.06);
 }
 
 // Optical depth from `p` toward the sun: short geometric steps, the last
@@ -347,13 +355,15 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
     let lit = any(l.sun_radiance > vec3f(0.0));
     let cos_t = dot(rd, l.sun_dir);
     let ph = phase_octaves(cos_t);
-    let powder_mix = 0.5 * (1.0 - clamp(cos_t, 0.0, 1.0));
+    let powder_mix = 0.3 * (1.0 - clamp(cos_t, 0.0, 1.0));
     // Coarse steps (growing from 0.5x to 1.5x the mean, which is len / steps)
     // cross empty space; the first dense sample backs up half a coarse step
     // and from there on fine steps (sized so a sample absorbs about 0.4,
     // never longer than a coarse one) integrate the cloud until three empty
     // samples in a row. The light march is redone every 90 m only.
-    let dt_mean = len / f32(max(u.steps, 1u));
+    // A short stretch (looking up through the layer) needs fewer samples:
+    // no step shorter than MIN_STEP.
+    let dt_mean = max(len / f32(max(u.steps, 1u)), MIN_STEP);
     var t = t_min + jitter * dt_mean * 0.5;
     var fine = false;
     var fine_dt = 8.0;
@@ -365,7 +375,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
     var dist_sum = 0.0;
     var weight_sum = 0.0;
     for (var k = 0u; k < u.steps + u.steps / 2u; k++) {
-        if (trans < 0.03 || t >= t_max) {
+        if (trans < 0.08 || t >= t_max) {
             break;
         }
         let dt_coarse = dt_mean * mix(0.5, 1.5, (t - t_min) / len);
@@ -398,7 +408,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
         let od = d * EXTINCTION * dt;
         var sun = vec3f(0.0);
         if (lit) {
-            if (t - t_light > 300.0) {
+            if (t - t_light > 600.0) {
                 od_sun = light_optical_depth(p, l.sun_dir);
                 t_light = t;
             }
@@ -406,7 +416,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
             let powder = mix(0.45, 1.0, 1.0 - exp(-od_sun * 2.0));
             sun = l.sun_radiance * sun_scatter(od_sun, ph) * mix(1.0, powder, powder_mix);
         }
-        let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.35, 1.0, clamp(hf, 0.0, 1.0));
+        let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.6, 1.0, clamp(hf, 0.0, 1.0));
         let absorbed = 1.0 - exp(-od);
         radiance += trans * absorbed * (sun + ambient);
         dist_sum += t * trans * absorbed;
@@ -485,6 +495,35 @@ fn covered(px: vec2i) -> bool {
     return true;
 }
 
+// Catmull-Rom resample of the history in 5 bilinear taps: a plain bilinear
+// read blurs a little more every frame a pixel is only reprojected.
+fn sample_history(uv: vec2f) -> vec4f {
+    let dims = u.size;
+    let pos = uv * dims;
+    let c = floor(pos - 0.5) + 0.5;
+    let f = pos - c;
+    // On a texel centre (a still camera) the cubic is one plain tap.
+    if (all(abs(f - round(f)) < vec2f(0.01))) {
+        return textureSampleLevel(prev_tex, history_sampler, uv, 0.0);
+    }
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let t0 = (c - 1.0) / dims;
+    let t12 = (c + w2 / w12) / dims;
+    let t3 = (c + 2.0) / dims;
+    var sum = textureSampleLevel(prev_tex, history_sampler, vec2f(t12.x, t0.y), 0.0) * (w12.x * w0.y)
+        + textureSampleLevel(prev_tex, history_sampler, vec2f(t0.x, t12.y), 0.0) * (w0.x * w12.y)
+        + textureSampleLevel(prev_tex, history_sampler, t12, 0.0) * (w12.x * w12.y)
+        + textureSampleLevel(prev_tex, history_sampler, vec2f(t3.x, t12.y), 0.0) * (w3.x * w12.y)
+        + textureSampleLevel(prev_tex, history_sampler, vec2f(t12.x, t3.y), 0.0) * (w12.x * w3.y);
+    // The four corner taps are dropped: renormalise.
+    sum = max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec4f(0.0));
+    return vec4f(sum.rgb, min(sum.a, 1.0));
+}
+
 fn ray_dir(pix: vec2f) -> vec3f {
     let ndc = vec2f(pix.x / u.size.x * 2.0 - 1.0, 1.0 - pix.y / u.size.y * 2.0);
     return normalize((u.dir_from_ndc * vec4f(ndc, 1.0, 0.0)).xyz);
@@ -517,7 +556,7 @@ fn fs_march(in: VsOut) -> FsOut {
         if (dist >= 0.0 && clip.w > 0.0) {
             let puv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
             if (all(puv >= vec2f(0.0)) && all(puv < vec2f(1.0))) {
-                history = textureSampleLevel(prev_tex, history_sampler, puv, 0.0);
+                history = sample_history(puv);
                 have = true;
             }
         }
@@ -544,7 +583,7 @@ fn fs_march(in: VsOut) -> FsOut {
     let m = march_sky(u.eye, ray_dir(in.clip_pos.xy), pixel_jitter(vec2u(px)));
     // A pixel's first turn since a reset replaces its filled-in value.
     let blend = have && u.frame >= u.block * u.block;
-    out.color = select(m.color, mix(history, m.color, HISTORY_BLEND), blend);
+    out.color = select(m.color, mix(history, m.color, max(1.0 / f32(u.frame / (u.block * u.block) + 1u), HISTORY_BLEND)), blend);
     out.dist = m.dist;
     return out;
 }

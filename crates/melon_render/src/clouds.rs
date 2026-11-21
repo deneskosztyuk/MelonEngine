@@ -43,8 +43,8 @@ pub(crate) struct CloudParams {
 pub(crate) fn cloud_params(q: CloudQuality) -> Option<CloudParams> {
     let (steps, light_steps, block) = match q {
         CloudQuality::Off => return None,
-        CloudQuality::Low => (24, 3, 8),
-        CloudQuality::Medium => (32, 4, 4),
+        CloudQuality::Low => (18, 3, 8),
+        CloudQuality::Medium => (32, 3, 4),
         CloudQuality::High => (48, 4, 4),
     };
     Some(CloudParams {
@@ -761,8 +761,8 @@ mod tests {
     fn quality_table() {
         let p = |q| cloud_params(q).map(|p| (p.steps, p.light_steps, p.block));
         assert_eq!(p(CloudQuality::Off), None);
-        assert_eq!(p(CloudQuality::Low), Some((24, 3, 8)));
-        assert_eq!(p(CloudQuality::Medium), Some((32, 4, 4)));
+        assert_eq!(p(CloudQuality::Low), Some((18, 3, 8)));
+        assert_eq!(p(CloudQuality::Medium), Some((32, 3, 4)));
         assert_eq!(p(CloudQuality::High), Some((48, 4, 4)));
     }
 
