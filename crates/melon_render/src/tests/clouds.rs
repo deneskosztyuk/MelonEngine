@@ -395,7 +395,7 @@ pub(super) fn check_static_camera_converges_to_the_full_march(
         .collect();
     let mean = diffs.iter().sum::<u32>() as f32 / diffs.len() as f32;
     let max = diffs.iter().copied().max().unwrap_or(0);
-    if mean >= 1.0 || max >= 64 {
+    if mean >= 1.0 || max >= 16 {
         return Err(format!(
             "static_camera_converges_to_the_full_march: mean {mean}, max {max}"
         ));
