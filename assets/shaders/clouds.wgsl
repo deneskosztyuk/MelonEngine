@@ -110,9 +110,9 @@ fn cloud_light(world_pos: vec3f) -> CloudLight {
     l.sun_radiance = 1.8 * PI * (1.0 - light.ambient) * light.color * sun_up;
     // The sky light of a low sun is mostly its own colour scattered: tint the
     // ambient toward it so shaded cloud bodies read orange-brown, not grey.
-    let tint = mix(vec3f(1.0), light.color / max(max(light.color.r, light.color.g), max(light.color.b, 1e-3)), 0.7 * sun_up);
-    l.ambient_top = 2.0 * light.ambient * light.sky_color * tint;
-    l.ambient_bottom = 2.0 * light.ambient * light.ground_color * tint;
+    let tint = mix(vec3f(1.0), light.color / max(max(light.color.r, light.color.g), max(light.color.b, 1e-3)), 0.25 * sun_up);
+    l.ambient_top = 3.5 * light.ambient * light.sky_color * tint;
+    l.ambient_bottom = 2.4 * light.ambient * light.ground_color * tint;
     return l;
 }
 
@@ -139,7 +139,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     // bends the weather's straight lattice lines; the tile itself is 32 km,
     // so little of it repeats within the 24 km march range.
     let k = 6.2831853 / (WEATHER_TILE * u.scale);
-    let warp = 250.0 * u.scale * vec2f(sin(wp.y * k * 13.0), sin(wp.x * k * 11.0));
+    let warp = 100.0 * u.scale * vec2f(sin(wp.y * k * 13.0), sin(wp.x * k * 11.0));
     let weather = textureSampleLevel(weather_tex, noise_sampler, (wp + warp) / (WEATHER_TILE * u.scale), 0.0);
     let threshold = 0.95 - 0.95 * coverage;
     let cov = smoothstep(threshold, threshold + 0.25, weather.r);
@@ -154,12 +154,15 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     let ctype = clamp(u.look.x + (weather.b - 0.5) * 0.4, 0.0, 1.0);
     let var_h = mix(0.5, weather.g, clamp(ctype * 2.0, 0.0, 1.0));
     let top = clamp(mix(0.45, 1.0, var_h) * mix(0.4, 1.0, cov) * mix(0.45, 1.1, ctype) * mix(0.8, 1.15, weather.a), 0.1, 0.85);
-    let grad = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(top * 0.6, top, hf));
+    // Toward the horizon the layer thins out into a deck of small low cloudlets.
+    let far = smoothstep(6000.0, 16000.0, distance(p, u.eye));
+    let top_far = top * mix(1.0, 0.4, far);
+    let grad = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(top_far * 0.6, top_far, hf));
     if (grad <= 0.0) {
         return 0.0;
     }
     let tile = BASE_TILE * u.scale;
-    // The base noise tile is 2 km: offset it per weather cell so its repeats
+    // The base noise tile is 1 km: offset it per weather cell so its repeats
     // do not line up.
     let boff = vec2f(weather.a, weather.b) * 5.0;
     let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile + boff.x, hf * u.settings.w / tile, wp.y / tile + boff.y), 0.0);
@@ -168,7 +171,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     let lod = fine * (1.0 - smoothstep(1500.0, 7000.0, distance(p, u.eye)));
     // The noise carves the shape: the height profile only scales it, so the
     // top breaks into lobes and the base stays flatter.
-    let n0 = mix(b.r * 0.7 + b.g * 0.3, b.r * 0.5 + b.g * 0.25 + b.b * 0.15 + b.a * 0.1, lod);
+    let n0 = mix(b.r * 0.7 + b.g * 0.3, b.r * 0.6 + b.g * 0.28 + b.b * 0.12, lod);
     let thr = mix(0.55, 0.3, cov);
     let n = clamp((n0 - 0.3) * 1.6, 0.0, 1.0);
     var s = n * grad;
@@ -177,12 +180,12 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     // threshold around, so the edge breaks into small billows.
     if (detail > 0.0 && s > thr - 0.1 && s < thr + 0.35) {
         let dt = DETAIL_TILE * u.scale;
-        let q = vec3f(wp.x / dt, hf * u.settings.w / dt, wp.y / dt) + (b.gba - 0.4) * 0.35;
+        let q = vec3f(wp.x / dt, hf * u.settings.w / dt, wp.y / dt) + (b.gba - 0.4) * 0.2;
         let d = textureSampleLevel(detail_tex, noise_sampler, q, 0.0);
-        let fbm = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
+        let fbm = d.r * 0.7 + d.g * 0.3;
         // Wispy at the base, billowy at the top.
         let erode = mix(fbm, 1.0 - fbm, clamp(hf * 3.0, 0.0, 1.0));
-        s -= (erode - 0.3) * 0.5 * detail * lod;
+        s -= (erode - 0.3) * 0.32 * detail * lod;
     }
     let shape = clamp(remap(s, thr, thr + 0.25, 0.0, 1.0), 0.0, 1.0);
     // Weather fringes fade in: a sliver of coverage must not give a small hard-edged block.
@@ -202,14 +205,14 @@ fn phase(cos_t: f32, k: f32) -> f32 {
 // The three multiple-scattering phase weights of a ray (octave n scatters
 // 0.5^n as wide with 0.5^n of the energy); constant along the ray.
 fn phase_octaves(cos_t: f32) -> vec3f {
-    return vec3f(phase(cos_t, 1.0), 0.3 * phase(cos_t, 0.5), 0.12 * phase(cos_t, 0.25));
+    return vec3f(phase(cos_t, 1.0), 0.4 * phase(cos_t, 0.5), 0.2 * phase(cos_t, 0.25));
 }
 
 // Sun light reaching a sample with optical depth `od` toward the sun: Beer
 // with three octaves of multiple scattering (each octave extinguishes 0.3x
 // as much).
 fn sun_scatter(od: f32, ph: vec3f) -> f32 {
-    return ph.x * exp(-od) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15);
+    return ph.x * (exp(-od) + 1.2 * exp(-od * 4.0)) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15);
 }
 
 // Optical depth from `p` toward the sun: short geometric steps, the last
