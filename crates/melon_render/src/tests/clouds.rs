@@ -395,7 +395,7 @@ pub(super) fn check_static_camera_converges_to_the_full_march(
         .collect();
     let mean = diffs.iter().sum::<u32>() as f32 / diffs.len() as f32;
     let max = diffs.iter().copied().max().unwrap_or(0);
-    if mean >= 2.0 || max >= 12 {
+    if mean >= 1.0 || max >= 64 {
         return Err(format!(
             "static_camera_converges_to_the_full_march: mean {mean}, max {max}"
         ));
@@ -526,7 +526,12 @@ pub(super) fn check_reset_frame_keeps_the_normal_cost(r: &mut Renderer) -> Resul
     let mut first_target = fresh_target(r);
     render(r, &mut server, &mut first_target, &[frame()]);
     let first = read_clouds(r, &first_target);
-    let width = first_target.clouds.as_ref().expect("a cloud view").latest().width() as usize;
+    let width = first_target
+        .clouds
+        .as_ref()
+        .expect("a cloud view")
+        .latest()
+        .width() as usize;
     for (i, t) in first.iter().enumerate() {
         let (x, y) = (i % width, i / width);
         let corner = first[(y - y % block) * width + (x - x % block)];

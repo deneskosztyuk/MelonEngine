@@ -75,7 +75,7 @@ const PI: f32 = 3.14159265;
 const NO_DATA: f32 = -2.0;
 // Noise tile edges in metres at scale 1 (the weather period is what
 // `wind_offset` wraps by; the others divide it).
-const WEATHER_TILE: f32 = 8192.0;
+const WEATHER_TILE: f32 = 32768.0;
 const BASE_TILE: f32 = 2048.0;
 const DETAIL_TILE: f32 = 256.0;
 // Extinction per metre at density 1.
@@ -132,7 +132,12 @@ fn height_fraction(p: vec3f) -> f32 {
 fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     let coverage = u.settings.x;
     let wp = p.xz - u.wind;
-    let weather = textureSampleLevel(weather_tex, noise_sampler, wp / (WEATHER_TILE * u.scale), 0.0);
+    // A slow warp (whole waves per weather tile, so it wraps with the wind)
+    // bends the weather's straight lattice lines; the tile itself is 32 km,
+    // so little of it repeats within the 24 km march range.
+    let k = 6.2831853 / (WEATHER_TILE * u.scale);
+    let warp = 600.0 * u.scale * vec2f(sin(wp.y * k * 13.0), sin(wp.x * k * 11.0));
+    let weather = textureSampleLevel(weather_tex, noise_sampler, (wp + warp) / (WEATHER_TILE * u.scale), 0.0);
     let threshold = 0.95 - 0.95 * coverage;
     let cov = smoothstep(threshold, threshold + 0.25, weather.r);
     if (cov <= 0.0) {
@@ -141,15 +146,20 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     // Vertical profile by cloud type: 0 = flat stratus sheet (one height
     // everywhere), 1 = towering cumulus; taller where the weather map is
     // heavy and shallower toward its edges, so blobs have no vertical walls.
-    let ctype = u.look.x;
+    // Each weather cell shifts the type and height (B, A), so no two clouds
+    // share a silhouette.
+    let ctype = clamp(u.look.x + (weather.b - 0.5) * 0.4, 0.0, 1.0);
     let var_h = mix(0.5, weather.g, clamp(ctype * 2.0, 0.0, 1.0));
-    let top = clamp(mix(0.45, 1.0, var_h) * mix(0.4, 1.0, cov) * mix(0.45, 1.5, ctype), 0.1, 1.3);
+    let top = clamp(mix(0.45, 1.0, var_h) * mix(0.4, 1.0, cov) * mix(0.45, 1.5, ctype) * mix(0.8, 1.15, weather.a), 0.1, 1.3);
     let grad = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(top * 0.6, top, hf));
     if (grad <= 0.0) {
         return 0.0;
     }
     let tile = BASE_TILE * u.scale;
-    let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile, hf * u.settings.w / tile, wp.y / tile), 0.0);
+    // The base noise tile is 2 km: offset it per weather cell so its repeats
+    // do not line up.
+    let boff = vec2f(weather.a, weather.b) * 5.0;
+    let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile + boff.x, hf * u.settings.w / tile, wp.y / tile + boff.y), 0.0);
     // Far away a pixel spans more than the fine octaves: fade them to their
     // mean so they do not alias.
     let lod = fine * (1.0 - smoothstep(1500.0, 7000.0, distance(p, u.eye)));
@@ -342,7 +352,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
     var dist_sum = 0.0;
     var weight_sum = 0.0;
     for (var k = 0u; k < u.steps + u.steps / 2u; k++) {
-        if (trans < 0.01 || t >= t_max) {
+        if (trans < 0.03 || t >= t_max) {
             break;
         }
         let dt_coarse = dt_mean * mix(0.5, 1.5, (t - t_min) / len);
@@ -375,7 +385,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
         let od = d * EXTINCTION * dt;
         var sun = vec3f(0.0);
         if (lit) {
-            if (t - t_light > 180.0) {
+            if (t - t_light > 300.0) {
                 od_sun = light_optical_depth(p, l.sun_dir);
                 t_light = t;
             }
@@ -389,7 +399,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
         dist_sum += t * trans * absorbed;
         weight_sum += trans * absorbed;
         trans *= 1.0 - absorbed;
-        fine_dt = clamp(0.6 / (d * EXTINCTION), 8.0, 400.0);
+        fine_dt = clamp(1.0 / (d * EXTINCTION), 12.0, 400.0);
         t += dt;
     }
     out.color = vec4f(min(radiance, vec3f(60000.0)), clamp(trans, 0.0, 1.0));

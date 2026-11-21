@@ -3,7 +3,8 @@
 // the textures repeat seamlessly (the wind scrolls them).
 //   base    128^3: R perlin-worley, G B A inverted worley at 3 frequencies
 //   detail   32^3: R G B inverted worley at 3 frequencies
-//   weather 512^2: R coverage fbm, G cloud height variation
+//   weather 1024^2 (one tile = 32 km): R coverage fbm, G cloud height
+//   variation, B cloud type variation, A shape offset
 
 @group(0) @binding(0) var out3: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(1) var out2: texture_storage_2d<rgba8unorm, write>;
@@ -116,8 +117,11 @@ fn cs_weather(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let p = (vec2f(id.xy) + 0.5) / vec2f(dim);
-    let r = perlin2(p, 4, 11u) * 0.5 + perlin2(p, 8, 12u) * 0.3 + perlin2(p, 16, 13u) * 0.15 + perlin2(p, 32, 14u) * 0.05;
-    let g = perlin2(p, 6, 15u) * 0.7 + perlin2(p, 12, 16u) * 0.3;
+    // The tile is 4x the old 8 km one: 4x the periods keep the cloud sizes.
+    let r = perlin2(p, 16, 11u) * 0.5 + perlin2(p, 32, 12u) * 0.3 + perlin2(p, 64, 13u) * 0.15 + perlin2(p, 128, 14u) * 0.05;
+    let g = perlin2(p, 24, 15u) * 0.7 + perlin2(p, 48, 16u) * 0.3;
+    let b = perlin2(p, 20, 17u) * 0.7 + perlin2(p, 40, 18u) * 0.3;
+    let a = perlin2(p, 28, 19u) * 0.7 + perlin2(p, 56, 20u) * 0.3;
     // Perlin fbm clusters around 0.5: stretch so coverage sweeps the sky.
-    textureStore(out2, id.xy, vec4f(clamp(r * 0.9 + 0.5, 0.0, 1.0), clamp(g * 0.5 + 0.5, 0.0, 1.0), 0.0, 1.0));
+    textureStore(out2, id.xy, vec4f(clamp(r * 0.9 + 0.5, 0.0, 1.0), clamp(g * 0.5 + 0.5, 0.0, 1.0), clamp(b * 0.5 + 0.5, 0.0, 1.0), clamp(a * 0.5 + 0.5, 0.0, 1.0)));
 }

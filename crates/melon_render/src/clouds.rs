@@ -20,11 +20,11 @@ const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NOISE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const BASE_SIZE: u32 = 128;
 const DETAIL_SIZE: u32 = 32;
-const WEATHER_SIZE: u32 = 512;
+const WEATHER_SIZE: u32 = 1024;
 /// The weather noise tile in metres at scale 1 (clouds.wgsl `WEATHER_TILE`).
 /// The wind offset wraps by it times the scale; the base (2048 m) and detail
 /// (256 m) tiles divide it, so every layer wraps seamlessly.
-const WEATHER_TILE_M: f64 = 8192.0;
+const WEATHER_TILE_M: f64 = 32768.0;
 /// Planet radius in metres (clouds.wgsl: the shell's curvature).
 const PLANET_RADIUS: f32 = 6_360_000.0;
 
@@ -43,9 +43,9 @@ pub(crate) struct CloudParams {
 pub(crate) fn cloud_params(q: CloudQuality) -> Option<CloudParams> {
     let (steps, light_steps, block) = match q {
         CloudQuality::Off => return None,
-        CloudQuality::Low => (32, 4, 8),
-        CloudQuality::Medium => (48, 4, 4),
-        CloudQuality::High => (64, 5, 4),
+        CloudQuality::Low => (24, 3, 8),
+        CloudQuality::Medium => (32, 4, 4),
+        CloudQuality::High => (48, 4, 4),
     };
     Some(CloudParams {
         steps,
@@ -761,9 +761,9 @@ mod tests {
     fn quality_table() {
         let p = |q| cloud_params(q).map(|p| (p.steps, p.light_steps, p.block));
         assert_eq!(p(CloudQuality::Off), None);
-        assert_eq!(p(CloudQuality::Low), Some((32, 4, 8)));
-        assert_eq!(p(CloudQuality::Medium), Some((48, 4, 4)));
-        assert_eq!(p(CloudQuality::High), Some((64, 5, 4)));
+        assert_eq!(p(CloudQuality::Low), Some((24, 3, 8)));
+        assert_eq!(p(CloudQuality::Medium), Some((32, 4, 4)));
+        assert_eq!(p(CloudQuality::High), Some((48, 4, 4)));
     }
 
     #[test]

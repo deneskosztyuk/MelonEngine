@@ -442,8 +442,8 @@ fn help(setting: QualitySetting) -> Option<&'static str> {
     match setting {
         QualitySetting::Clouds => Some(
             "Volumetric clouds, drawn over the sky only.
-             Off: none. Low: 32 march steps, a pixel refreshed every 64 frames.
-             Medium: 48 steps, every 16 frames. High: 64 steps, 5 light steps, every 16 frames.
+             Off: none. Low: 24 march steps, a pixel refreshed every 64 frames.
+             Medium: 32 steps, every 16 frames. High: 48 steps, every 16 frames.
              Clouds also need clouds.coverage above 0 in the scene's environment (.env).",
         ),
         _ => None,
