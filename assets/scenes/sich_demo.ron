@@ -448,7 +448,7 @@
             model: None,
             model_guid: None,
             components: {
-                "melon_core::components::Transform": (translation: (x: 3.218987, y: 2.325953, z: 0.45814753), rotation: (x: 0.0, y: 0.0, z: 0.0, w: 1.0), scale: (x: 1.0, y: 1.0, z: 1.0)),
+                "melon_core::components::Transform": (translation: (x: -4.707585, y: 3.7426026, z: 10.012461), rotation: (x: 0.0, y: 0.0, z: 0.0, w: 1.0), scale: (x: 1.0, y: 1.0, z: 1.0)),
                 "melon_core::local_lights::PointLight": (color: (x: 0.3, y: 0.51127267, z: 1.0), intensity: 25.0, range: 9.0, cast_shadows: true),
             },
             uid: Some("a0cdb0a5-e19b-4936-95d9-e216ed107f10"),
