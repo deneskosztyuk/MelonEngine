@@ -8,14 +8,14 @@ Current state and planned work: `docs/ROADMAP.md`.
 | Path | Role |
 |---|---|
 | `crates/melon_core` | ECS bootstrap (`Core` = bevy_ecs `World` + `Schedule`), components, resources, input, fly camera, scenes (`scene.rs`), asset pack (`pack.rs`), player settings (`player.rs`), packaging (`package.rs`), the `.env` asset (`environment_asset.rs`) and `WorldEnvironment` with its system (`world_environment.rs`). No GPU or window code. |
-| `crates/melon_render` | wgpu renderer: pipelines, meshes, textures, glTF loading, offscreen viewport target. `extract(world)` → `FrameData`; `Renderer::render_scene` (owns the `ModelCache` and `MaterialCache`) records the sun cascade passes and the point / spot shadow atlas pass, depth/normal prepass, SSAO passes, the GI mode's passes (`gi/`: DDGI voxel and probe passes or SSGI), 3D pass into HDR target, bloom passes, tonemap pass; `ui_pass` for the editor. |
+| `crates/melon_render` | wgpu renderer: pipelines, meshes, textures, glTF loading, offscreen viewport target. `extract(world)` → `FrameData`; `Renderer::render_scene` (owns the `ModelCache` and `MaterialCache`) records the sun cascade passes and the point / spot shadow atlas pass, depth/normal prepass, SSAO passes, the GI mode's passes (`gi/`: DDGI voxel and probe passes or SSGI), the cloud march (`clouds.rs`, reads the depth prepass), 3D pass into HDR target (the sky composites the clouds), bloom passes, tonemap pass; `ui_pass` for the editor. |
 | `crates/melon_physics` | rapier3d wrapper (`PhysicsWorld` resource): component sync (`sync.rs`), scene queries (`queries.rs`), character controller, mesh collider triangles. See "Physics" below. |
 | `crates/melon_audio` | kira playback: `Director` (decisions, tested with a mock `Backend`), `KiraBackend` (device, bus tracks), `spatial` (attenuation, pan), `AudioEngine` (host calls `update` once per frame). The game-facing types are in `melon_core::audio`. |
 | `crates/melon_editor` | egui editor (ADR-0001): dock layout (`layout.rs`, `EditorTab`), theme tokens (`theme.rs`), console (`console.rs`, fed by `tracing`), content browser (`content.rs` state and logic, `content_view.rs` drawing), Content Drawer (`drawer.rs`), asset `.meta` files (`asset_db.rs`), file operations (`asset_ops.rs`), viewport logic (`viewport.rs`), gizmo math (`gizmo.rs`), play/pause/stop (`play.rs`), scene wrappers that add physics (`scene.rs`; the scene code itself is `melon_core::scene`), undo history (`history.rs`), the `.env` Inspector card (`environment_card.rs`), Project Settings window (`project_settings.rs`, with `quality_settings.rs`, `audio_settings.rs`, `player_settings.rs`), File > Build (`build_window.rs`). |
 | `crates/melon_game` | Game logic as an `rlib` + `dylib`, hot-reloaded in dev builds. |
 | `crates/melon_host` | Binaries. `melon_host`: winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). `melon_package`: `just package`. No render pass code. |
 | `assets/models` | glTF models. `cube.glb` loads at startup. `review/` holds the snapshot scene's material test models (`grey_cube`, `material_spheres`, `normal_panel`, `emissive_cube`, `red_panel`, `green_panel`), written by `cargo run -p melon_render --example gen_review_assets` from the repo root; commit them when regenerated. |
-| `assets/shaders` | WGSL shaders, compiled in with `wgpu::include_wgsl!` (no runtime reload). Shared pieces are prepended with `concat!(include_str!(..))` (WGSL has no include): `mesh.wgsl` = `gi_common` + `ddgi_common` + `gi_ddgi` + `gi_ssgi` + `mesh`; `ddgi_update.wgsl` = `gi_common` + `ddgi_common` + it; `ssgi.wgsl` = `gi_common` + it. |
+| `assets/shaders` | WGSL shaders, compiled in with `wgpu::include_wgsl!` (no runtime reload). Shared pieces are prepended with `concat!(include_str!(..))` (WGSL has no include): `mesh.wgsl` = `gi_common` + `ddgi_common` + `gi_ddgi` + `gi_ssgi` + `mesh`; `ddgi_update.wgsl` = `gi_common` + `ddgi_common` + it; `ssgi.wgsl` = `gi_common` + it. `clouds.wgsl` (own pipeline, the march) and `clouds_noise.wgsl` (compute, run once by `Clouds::build_noise`); `sky.wgsl` reads the cloud target (group 1). |
 
 Dependency direction: `core` <- `render`, `physics`, `audio`; `render`, `physics` <- `editor`; `editor`, `audio` <- `host`.
 `melon_game` depends only on `melon_core`. Keep it that way.
@@ -133,7 +133,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   what the GPU spends time on: GI mode, AO and bloom on/off, shadow map
   size, MSAA, present mode. `Environment` is the look only (sky, fog,
   strengths, radii; no on/off switches). Presets are data
-  (`RenderQuality::preset`, `matching_preset`; `Default` = High = the
+  (`RenderQuality::preset`, `matching_preset`; presets set `clouds` too, see "Volumetric clouds"; `Default` = High = the
   renderer's settings before quality settings; the image has changed since:
   IBL, mips, alpha to coverage). Saved as
   `config/quality.ron` (loaded by the host), named profiles as
@@ -164,11 +164,11 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
 - **GPU timings (`timings.rs`).** When the adapter has `TIMESTAMP_QUERY` +
   `TIMESTAMP_QUERY_INSIDE_ENCODERS` (requested only then), `render_scene`
   writes encoder timestamps between its stages (start, shadows, prepass +
-  SSAO, GI, 3D pass + resolve, bloom, end), resolves them into one of 3
+  SSAO, GI, clouds, 3D pass + resolve, bloom, end), resolves them into one of 3
   readback buffers mapped with `map_buffer_on_submit` (never waited on;
   read at the start of a later `render_scene`; no free buffer = untimed
   frame) and averages per pass over 1 s windows. `Renderer::timings()`
-  gives `RenderTimings` (`None` = pass off or unsupported); the host
+  gives `RenderTimings` (`clouds` included; `None` = pass off, did not run or unsupported); the host
   inserts it each frame with `budget_ms` = 1000 / monitor refresh, and the
   Quality panel reads it. `total` includes tonemap and overlay. The prepass
   counts as GI when it runs for SSGI alone. Every encoder that recorded a
@@ -937,7 +937,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   (`EnvironmentAsset`, RON, `environment_asset.rs`): sections `sun` (elevation
   / azimuth in degrees, colour), `ambient` (share, sky, ground), `sky` (zenith,
   horizon, `texture` ref, `texture_intensity`), `fog` (density), `ao`
-  (strength, radius), `gi` (intensity), `bloom` (intensity). Missing fields
+  (strength, radius), `gi` (intensity), `bloom` (intensity), `clouds` (`coverage` 0 = none, clamped 0..1; `density`; `altitude` m of the layer base; `thickness` m; `scale` of the noise tiles; `cloud_type` 0 stratus .. 1 cumulus, default 0.5; `wind_direction` degrees, compass like the sun azimuth; `wind_speed` m/s; default coverage 0). Missing fields
   take today's defaults; colours are linear HDR. `AssetRef { guid, path }`:
   the GUID wins when it resolves; `AssetRef::for_path` fills it. The file is
   read through `AssetServer` (`EnvironmentFile` handle; hot reload by version).
@@ -977,8 +977,66 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   ambient"); it is never saved (handles are not stored in files).
 - **Camera conventions.** Right-handed, DirectX depth (near = 0, far = 1).
   Screen helpers take logical points.
+- **Volumetric clouds (`clouds.rs`, `clouds.wgsl`, `clouds_noise.wgsl`).**
+  Data: `CloudsSection` of the `.env` (see "World environment") ->
+  `Environment::clouds` (`CloudSettings`) -> `FrameData`; wind offset from
+  `Time::real_seconds` (f64, runs in every `SimulationState`) via `wind_offset`,
+  wrapped by the weather tile; `FrameData::time`. `RenderQuality::clouds`:
+  `CloudQuality` Off / Low / Medium / High, live per frame, presets Low -> Low,
+  Medium -> Medium, High and Max -> High, old quality files load as the default
+  (serde). `cloud_params` (steps / light steps / block): Low 24 / 3 / 8,
+  Medium 32 / 4 / 4, High 48 / 4 / 4. Clouds pass cost at 2880x1659 on the dev
+  GPU (release, min of 3, sun / roof view of the Sich scene, slow clock state):
+  Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms; caps Low 0.5,
+  Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
+  (`RenderTimings::clouds` is `None`).
+  March: a spherical shell (planet radius 6.36e6 m centred below the origin,
+  layer from `altitude` to `altitude + thickness`; camera below, inside and
+  above handled, the target is designed for a camera below) marched by
+  `march_segment(ro, rd, t_min, t_max, jitter)` (the reusable march: no haze,
+  no history). The march is adaptive: coarse steps through empty air, back up
+  on the first hit, fine steps inside cloud (uniform steps quantised the first
+  hit into row streaks). Density = weather tile (`WEATHER_TILE_M` = 32768 m at
+  `scale` 1, slowly warped, extra channels for per-cell type, height and base
+  offset, so the sky does not repeat) x base (1024 m) x detail (256 m) noise;
+  the height profile blends by `cloud_type` and the weather cell; density
+  fades with coverage (a sliver of coverage made hard-walled blocks); fine
+  octaves fade with distance; beyond 6 km the cloud top thins toward a deck
+  of small cloudlets. Noise is built on the
+  GPU once on first use (`noise_builds`). `cloud_light` is the lighting seam
+  (the only place `light.` is read; sun radiance `PI * (1 - ambient) * color`
+  like the mesh path). Not behind it: ambient shaping, the powder mix,
+  extinction and phase constants, far haze (assumes the sky composite
+  supplies the sky). A physical sky replaces `cloud_light` and must decide who
+  owns these.
+  Temporal scheme: half-resolution reconstruction (full resolution cost about
+  1.2 ms). Each frame marches one pixel per block x block history pixels
+  (Bayer order, Halton sub-pixel jitter, `update_slot`),
+  and every other pixel is reprojected from the history through the stored
+  representative distance (`R32Float`, < 0 = no data) with the previous camera.
+  History is `Rgba16Float` (rgb radiance, a transmittance) ping-ponged per
+  `CloudView` at half resolution; marched pixels blend into it. A reset
+  marches only the normal tile pattern, then `fs_fill` copies each tile's
+  marched pixel over the rest (no full march, so no hitch on cuts or slider
+  drags; blocky for at most block² frames). Prepass
+  `covered()` (36 `textureGather`s) skips texels behind geometry. The history
+  resets on a new view (resize: new `ViewportTarget`), a camera cut
+  (`is_camera_cut`), a cloud setting change (`look_key`, wind excluded), a sun turn
+  over `SUN_RESET_DEGREES` = 2, and any frame without clouds. Wind drift is not
+  reprojected.
+  Composite: `sky.wgsl` group 1 (bindings 0-2) does `color * a + rgb` after the sun
+  disc; `enabled = 0` stand-in group keeps the old image.
+  Limits: sky only (nothing over geometry: no depth-limited march; geometry
+  skip works only through the prepass, which must run), no cloud shadows, not
+  in GI, IBL or reflections (`ibl.rs` builds from sky colours), thumbnails and
+  auxiliary views draw none. GPU tests not about clouds keep coverage 0.
+  Check with `--clouds` / `--cloud-coverage` (snapshot) and the Quality panel's
+  cost bar. Later work: cloud albedo / tint, `march_segment` with a depth limit,
+  cloud shadows, clouds in the IBL (ROADMAP).
 - **Checking rendering.** Agents verify rendering with the snapshot example
-  (`cargo run -p melon_render --example snapshot -- <out.png> [overview|low|sun|materials|corner|crowd|cornell|lights|alpha] [--quality low|medium|high|max] [--ao-only] [--no-ao] [--no-shadow] [--no-bloom] [--bloom-only] [--gi off|ssgi|ddgi] [--no-gi] [--gi-only] [--ssgi-res half|quarter] [--size WxH] [--no-lights] [--scene <file.ron> --eye x,y,z --look x,y,z] [--fog <density>] [--pan <deg>] [--hdr-stats] [--no-local-shadows]`;
+  (`cargo run -p melon_render --example snapshot -- <out.png> [overview|low|sun|materials|corner|crowd|cornell|lights|alpha] [--quality low|medium|high|max] [--ao-only] [--no-ao] [--no-shadow] [--no-bloom] [--bloom-only] [--gi off|ssgi|ddgi] [--no-gi] [--gi-only] [--ssgi-res half|quarter] [--size WxH] [--no-lights] [--scene <file.ron> --eye x,y,z --look x,y,z] [--fog <density>] [--pan <deg>] [--hdr-stats] [--no-local-shadows] [--clouds off|low|medium|high] [--cloud-coverage <0..1>]`;
+  `--clouds` picks `RenderQuality::clouds` (default from `--quality`), `--cloud-coverage` overrides the
+  coverage of the scene's environment (clouds need coverage > 0; time runs at 60 fps per timed frame, so wind moves);
   `--pan` turns the camera each timed frame (temporal bugs such as SSGI
   history); `--hdr-stats` prints NaN / Inf counts and the largest value of
   the HDR image before bloom (one NaN pixel turns the whole frame black

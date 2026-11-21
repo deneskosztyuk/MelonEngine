@@ -132,6 +132,9 @@ impl Light {
 pub struct Time {
     pub delta_seconds: f32,
     pub elapsed_seconds: f32,
+    /// Wall-clock seconds since start, advanced in every `SimulationState`
+    /// (f64: stays exact over long sessions). Drives clouds in the editor.
+    pub real_seconds: f64,
     pub fixed_delta: f32,
     pub overstep: f32,
 }
@@ -141,6 +144,7 @@ impl Default for Time {
         Self {
             delta_seconds: 1.0 / 60.0,
             elapsed_seconds: 0.0,
+            real_seconds: 0.0,
             fixed_delta: 1.0 / 60.0,
             overstep: 0.0,
         }
@@ -211,6 +215,58 @@ pub struct Environment {
     pub sky_texture: Option<crate::Handle<crate::Texture>>,
     /// Multiplies `sky_texture`'s radiance.
     pub sky_intensity: f32,
+    /// Volumetric clouds; coverage 0 = none.
+    pub clouds: CloudSettings,
+}
+
+/// The look of the volumetric clouds. `coverage` 0 draws none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudSettings {
+    /// 0..1 share of the sky covered.
+    pub coverage: f32,
+    pub density: f32,
+    /// Cloud layer base height in metres.
+    pub altitude: f32,
+    /// Cloud layer thickness in metres.
+    pub thickness: f32,
+    /// Size of the cloud shapes; 1 = default.
+    pub scale: f32,
+    /// 0 = flat stratus layer, 0.5 = stratocumulus, 1 = towering cumulus.
+    pub cloud_type: f32,
+    /// Degrees, compass like the sun azimuth (0 = toward +Z, 90 = toward +X).
+    pub wind_direction: f32,
+    /// Metres per second.
+    pub wind_speed: f32,
+}
+
+impl Default for CloudSettings {
+    fn default() -> Self {
+        Self {
+            coverage: 0.0,
+            density: 1.0,
+            altitude: 1500.0,
+            thickness: 2500.0,
+            scale: 1.0,
+            cloud_type: 0.5,
+            wind_direction: 0.0,
+            wind_speed: 10.0,
+        }
+    }
+}
+
+/// How far the wind has moved the clouds after `time` seconds, as (x, z)
+/// metres, each wrapped into `[0, period)` (so the noise must tile with
+/// `period`). Computed in f64: an f32 time loses the fraction after hours.
+pub fn wind_offset(settings: &CloudSettings, time: f64, period: f64) -> Vec2 {
+    if !(period > 0.0 && period.is_finite() && time.is_finite()) {
+        return Vec2::ZERO;
+    }
+    let az = f64::from(settings.wind_direction).to_radians();
+    let dist = f64::from(settings.wind_speed) * time;
+    Vec2::new(
+        (az.sin() * dist).rem_euclid(period) as f32,
+        (az.cos() * dist).rem_euclid(period) as f32,
+    )
 }
 
 impl Default for Environment {
@@ -226,6 +282,7 @@ impl Default for Environment {
             gi_intensity: 1.0,
             sky_texture: None,
             sky_intensity: 1.0,
+            clouds: CloudSettings::default(),
         }
     }
 }
@@ -251,6 +308,40 @@ mod tests {
     fn environment_ao_defaults() {
         let env = Environment::default();
         assert_eq!((env.ao_strength, env.ao_radius), (1.0, 0.5));
+    }
+
+    #[test]
+    fn wind_offset_wraps_without_precision_loss() {
+        let (time, period) = (1_000_000.37_f64, 40_000.0_f64);
+        for dir in [0.0_f32, 90.0, 30.0, -120.0] {
+            let s = CloudSettings {
+                wind_direction: dir,
+                wind_speed: 10.0,
+                ..Default::default()
+            };
+            let got = wind_offset(&s, time, period);
+            let az = f64::from(dir).to_radians();
+            let want = [
+                (az.sin() * 10.0 * time).rem_euclid(period),
+                (az.cos() * 10.0 * time).rem_euclid(period),
+            ];
+            for (g, w) in [got.x, got.y].into_iter().zip(want) {
+                // Vec2 is f32: its own half-ulp is the floor near 4e4.
+                assert!(
+                    (f64::from(g) - w).abs() < 1e-3 + w * f64::from(f32::EPSILON),
+                    "{dir}: {g} vs {w}"
+                );
+                assert!((0.0..period).contains(&f64::from(g)), "{dir}: {g}");
+            }
+        }
+    }
+
+    #[test]
+    fn wind_offset_is_zero_for_a_bad_period_or_time() {
+        let s = CloudSettings::default();
+        for (time, period) in [(5.0, 0.0), (5.0, -1.0), (5.0, f64::NAN), (f64::NAN, 100.0)] {
+            assert_eq!(wind_offset(&s, time, period), Vec2::ZERO);
+        }
     }
 
     #[test]

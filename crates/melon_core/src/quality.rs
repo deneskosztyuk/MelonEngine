@@ -44,6 +44,16 @@ impl SsgiResolution {
     }
 }
 
+/// Volumetric cloud cost level; `Off` skips the clouds entirely.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloudQuality {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
 /// How frames are presented.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PresentPreference {
@@ -96,6 +106,8 @@ pub struct RenderQuality {
     pub shadowed_lights: u32,
     /// Edge in texels of the point / spot shadow atlas.
     pub local_shadow_size: u32,
+    /// Volumetric cloud cost level.
+    pub clouds: CloudQuality,
 }
 
 pub const SHADOW_MAP_SIZES: [u32; 3] = [1024, 2048, 4096];
@@ -127,10 +139,11 @@ pub enum QualitySetting {
     ShadowDistance,
     ShadowedLights,
     LocalShadowSize,
+    Clouds,
 }
 
 impl QualitySetting {
-    pub const ALL: [QualitySetting; 12] = [
+    pub const ALL: [QualitySetting; 13] = [
         Self::Gi,
         Self::SsgiResolution,
         Self::Ao,
@@ -143,6 +156,7 @@ impl QualitySetting {
         Self::ShadowDistance,
         Self::ShadowedLights,
         Self::LocalShadowSize,
+        Self::Clouds,
     ];
 
     /// True when a change recreates GPU targets and pipelines (shadow map,
@@ -186,6 +200,11 @@ impl RenderQuality {
             shadow_distance,
             shadowed_lights,
             local_shadow_size,
+            clouds: match preset {
+                QualityPreset::Low => CloudQuality::Low,
+                QualityPreset::Medium => CloudQuality::Medium,
+                QualityPreset::High | QualityPreset::Max => CloudQuality::High,
+            },
         }
     }
 
@@ -232,6 +251,7 @@ pub struct RenderTimings {
     /// timestamps measure passes, not the MSAA share alone.
     pub aa: Option<f32>,
     pub bloom: Option<f32>,
+    pub clouds: Option<f32>,
     pub total: Option<f32>,
     pub budget_ms: Option<f32>,
     /// Sample count the 3D pass runs at: `RenderQuality::msaa`, or the
@@ -389,7 +409,8 @@ mod tests {
         assert!(QualitySetting::Cascades.needs_rebuild());
         assert!(QualitySetting::LocalShadowSize.needs_rebuild());
         assert!(!QualitySetting::MaxLights.needs_rebuild());
-        assert_eq!(QualitySetting::ALL.len(), 12);
+        assert!(!QualitySetting::Clouds.needs_rebuild());
+        assert_eq!(QualitySetting::ALL.len(), 13);
     }
 
     #[test]
@@ -519,6 +540,7 @@ mod tests {
         expected.shadow_distance = default.shadow_distance;
         expected.shadowed_lights = default.shadowed_lights;
         expected.local_shadow_size = default.local_shadow_size;
+        expected.clouds = default.clouds;
         assert_eq!(RenderQuality::load(&path), (expected, LoadOutcome::Loaded));
 
         // A file from before `ssgi_resolution`: Medium loads with the
@@ -548,6 +570,26 @@ mod tests {
             .replacen('(', "(future_knob: 3, ", 1);
         std::fs::write(&path, text).unwrap();
         assert_eq!(RenderQuality::load(&path), (low, LoadOutcome::Loaded));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn quality_presets_pick_cloud_levels() {
+        let c = |p| RenderQuality::preset(p).clouds;
+        assert_eq!(c(QualityPreset::Low), CloudQuality::Low);
+        assert_eq!(c(QualityPreset::Medium), CloudQuality::Medium);
+        assert_eq!(c(QualityPreset::High), CloudQuality::High);
+        assert_eq!(c(QualityPreset::Max), CloudQuality::High);
+    }
+
+    #[test]
+    fn old_quality_file_loads_with_default_clouds() {
+        let dir = temp_dir("clouds");
+        let path = dir.join("quality.ron");
+        std::fs::write(&path, "(gi_mode: Off, ao: false)").unwrap();
+        let (q, outcome) = RenderQuality::load(&path);
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(q.clouds, RenderQuality::default().clouds);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

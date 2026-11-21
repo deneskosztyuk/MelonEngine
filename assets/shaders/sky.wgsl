@@ -40,6 +40,15 @@ struct IblUniform {
 @group(0) @binding(8) var ibl_specular: texture_2d<f32>;
 @group(0) @binding(9) var ibl_sampler: sampler;
 
+// The clouds' half-resolution result (rgb = scattered radiance, a =
+// transmittance); `enabled` = 0 in views without clouds (stand-in group).
+struct CloudComposite {
+    enabled: u32,
+};
+@group(1) @binding(0) var cloud_tex: texture_2d<f32>;
+@group(1) @binding(1) var cloud_sampler: sampler;
+@group(1) @binding(2) var<uniform> clouds: CloudComposite;
+
 // Sun disc radiance relative to the light colour: bright enough for bloom.
 const SUN_RADIANCE: f32 = 40.0;
 // Cosines of the disc's outer and inner angular radius (about 1.5 and 1 degrees).
@@ -84,5 +93,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
     let sun = smoothstep(SUN_COS_OUTER, SUN_COS_INNER, dot(dir, light.direction));
     color += sun * SUN_RADIANCE * light.color;
+    if (clouds.enabled != 0u) {
+        let c = textureSampleLevel(cloud_tex, cloud_sampler, vec2f(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5), 0.0);
+        color = color * c.a + c.rgb;
+    }
     return vec4f(color, 1.0);
 }

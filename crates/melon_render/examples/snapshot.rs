@@ -23,6 +23,9 @@
 // --scene <file.ron> renders a scene file instead of the review scene, seen
 // from --eye x,y,z toward --look x,y,z (the view name is then only a label).
 // --fog <density> overrides Environment::fog_density.
+// --clouds off|low|medium|high picks `RenderQuality::clouds`;
+// --cloud-coverage <0..1> overrides the clouds' coverage (time runs at
+// frame / 60 s, so the wind moves them through the timed frames).
 // --pan <degrees> turns the camera that much around +Y every timed frame
 // (temporal effects such as SSGI history see a moving camera).
 // After the timed frames it also prints the GPU pass timings (`RenderTimings`).
@@ -32,8 +35,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use glam::{Mat4, Quat, Vec3};
 use melon_core::{
-    AssetServer, Camera, Environment, GiMode, Handle, Light, Model, QualityPreset, RenderQuality,
-    SsgiResolution,
+    AssetServer, Camera, CloudQuality, Environment, GiMode, Handle, Light, Model, QualityPreset,
+    RenderQuality, SsgiResolution,
 };
 use melon_render::{FrameData, LocalLight, RenderStats, Renderer};
 use winit::application::ApplicationHandler;
@@ -338,6 +341,17 @@ fn ssgi_resolution(name: Option<&str>) -> Result<SsgiResolution> {
     }
 }
 
+/// The cloud quality named by `--clouds <name>`.
+fn cloud_quality(name: Option<&str>) -> Result<CloudQuality> {
+    match name {
+        Some("off") => Ok(CloudQuality::Off),
+        Some("low") => Ok(CloudQuality::Low),
+        Some("medium") => Ok(CloudQuality::Medium),
+        Some("high") => Ok(CloudQuality::High),
+        other => bail!("--clouds needs off, low, medium or high, got {other:?}"),
+    }
+}
+
 /// Print how many pixels of the HDR scene image (before bloom and
 /// tonemapping) are NaN or infinite, the largest finite value, and where the
 /// first bad pixels are.
@@ -441,9 +455,13 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     let mut eye_look = (None, None);
     let mut fog = None;
     let mut pan = None;
+    let mut clouds = None;
+    let mut coverage = None;
     let mut args = flags.iter();
     while let Some(flag) = args.next() {
-        const FLAGS: [&str; 19] = [
+        const FLAGS: [&str; 21] = [
+            "--clouds",
+            "--cloud-coverage",
             "--hdr-stats",
             "--no-local-shadows",
             "--pan",
@@ -470,6 +488,14 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
             "--no-gi" => gi = Some(GiMode::Off),
             "--size" => size = image_size(args.next().map(String::as_str))?,
             "--ssgi-res" => ssgi_res = Some(ssgi_resolution(args.next().map(String::as_str))?),
+            "--clouds" => clouds = Some(cloud_quality(args.next().map(String::as_str))?),
+            "--cloud-coverage" => {
+                coverage = Some(
+                    args.next()
+                        .and_then(|t| t.parse::<f32>().ok())
+                        .context("--cloud-coverage needs a number 0..1, for example 0.45")?,
+                )
+            }
             "--pan" => {
                 pan = Some(
                     args.next()
@@ -522,6 +548,7 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     if has("--no-local-shadows") {
         quality.shadowed_lights = 0;
     }
+    quality.clouds = clouds.unwrap_or(quality.clouds);
     quality.bloom &= !(has("--no-bloom") || gi_only);
     let mut server = AssetServer::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..").into());
     let mut frame = FrameData {
@@ -541,6 +568,7 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
         models: review_scene(&mut server),
         overrides: Default::default(),
         lights: Default::default(),
+        time: 0.0,
     };
     if let Some(path) = &scene {
         // The scene's entities, lights, material overrides and WorldEnvironment
@@ -584,6 +612,9 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     if view == "lights" && !has("--no-lights") {
         frame.lights = lights_scene();
     }
+    if let Some(c) = coverage {
+        frame.environment.clouds.coverage = c;
+    }
     for (matrix, _) in &mut frame.models {
         *matrix = Mat4::from_translation(offset) * *matrix;
     }
@@ -593,7 +624,8 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
     // The first frame loads the models; time the steady state after it.
     let mut stats = render_and_wait(&mut renderer, &frame, &mut server, &mut target)?;
     let start = std::time::Instant::now();
-    for _ in 0..TIMED_FRAMES {
+    for n in 1..=TIMED_FRAMES {
+        frame.time = f64::from(n) / 60.0;
         if let Some(degrees) = pan {
             let turn = Quat::from_rotation_y(degrees.to_radians());
             camera.center = camera.eye + turn * (camera.center - camera.eye);

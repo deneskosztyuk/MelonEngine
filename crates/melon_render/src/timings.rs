@@ -16,6 +16,8 @@ pub(crate) enum Mark {
     /// Depth/normal prepass + SSAO + blur.
     Ao,
     Gi,
+    /// The cloud march.
+    Clouds,
     /// The 3D pass (MSAA meshes, sky, lines, resolve).
     Scene,
     Bloom,
@@ -40,11 +42,12 @@ pub(crate) struct Ran {
     /// The prepass ran for SSGI alone (AO off): its cost counts as GI.
     pub prepass_for_gi: bool,
     pub gi: bool,
+    pub clouds: bool,
     pub bloom: bool,
 }
 
-/// One frame's pass times in ms: gi, ao, shadows, aa, bloom, total.
-type Sample = [Option<f32>; 6];
+/// One frame's pass times in ms: gi, ao, shadows, aa, bloom, clouds, total.
+type Sample = [Option<f32>; 7];
 
 struct Slot {
     queries: wgpu::QuerySet,
@@ -132,8 +135,9 @@ impl GpuTimer {
                     ran.gi.then(|| ms(Mark::Ao, Mark::Gi) + prepass),
                     ran.ao.then(|| ms(Mark::Shadows, Mark::Ao)),
                     Some(ms(Mark::Start, Mark::Shadows)),
-                    Some(ms(Mark::Gi, Mark::Scene)),
+                    Some(ms(Mark::Clouds, Mark::Scene)),
                     ran.bloom.then(|| ms(Mark::Scene, Mark::Bloom)),
+                    ran.clouds.then(|| ms(Mark::Gi, Mark::Clouds)),
                     Some(ms(Mark::Start, Mark::End)),
                 ],
             );
@@ -174,13 +178,14 @@ impl GpuTimer {
 
     /// The averaged pass times (`budget_ms` is the host's).
     pub(crate) fn timings(&self) -> RenderTimings {
-        let [gi, ao, shadows, aa, bloom, total] = self.average.current();
+        let [gi, ao, shadows, aa, bloom, clouds, total] = self.average.current();
         RenderTimings {
             gi,
             ao,
             shadows,
             aa,
             bloom,
+            clouds,
             total,
             budget_ms: None,
             msaa: None,
@@ -193,8 +198,8 @@ impl GpuTimer {
 #[derive(Default)]
 struct TimingAverage {
     start: Option<Instant>,
-    sums: [f32; 6],
-    counts: [u32; 6],
+    sums: [f32; 7],
+    counts: [u32; 7],
     last: Option<Sample>,
 }
 
@@ -234,19 +239,27 @@ mod tests {
     use super::*;
 
     fn sample(gi: Option<f32>, total: f32) -> Sample {
-        [gi, Some(1.0), Some(2.0), Some(3.0), None, Some(total)]
+        [gi, Some(1.0), Some(2.0), Some(3.0), None, None, Some(total)]
     }
 
     #[test]
     fn running_average_until_the_first_window_is_full() {
         let t0 = Instant::now();
         let mut avg = TimingAverage::default();
-        assert_eq!(avg.current(), [None; 6]);
+        assert_eq!(avg.current(), [None; 7]);
         avg.push(t0, sample(Some(1.0), 10.0));
         avg.push(t0 + Duration::from_millis(100), sample(Some(3.0), 20.0));
         assert_eq!(
             avg.current(),
-            [Some(2.0), Some(1.0), Some(2.0), Some(3.0), None, Some(15.0)]
+            [
+                Some(2.0),
+                Some(1.0),
+                Some(2.0),
+                Some(3.0),
+                None,
+                None,
+                Some(15.0)
+            ]
         );
     }
 
@@ -257,12 +270,12 @@ mod tests {
         let mut avg = TimingAverage::default();
         avg.push(ms(0), sample(Some(1.0), 10.0));
         avg.push(ms(1000), sample(Some(3.0), 30.0));
-        assert_eq!(avg.current()[5], Some(20.0), "window of 2 samples");
+        assert_eq!(avg.current()[6], Some(20.0), "window of 2 samples");
         avg.push(ms(1500), sample(None, 100.0));
-        assert_eq!(avg.current()[5], Some(20.0), "next window not full yet");
+        assert_eq!(avg.current()[6], Some(20.0), "next window not full yet");
         avg.push(ms(2000), sample(None, 200.0));
         let next = avg.current();
-        assert_eq!(next[5], Some(150.0));
+        assert_eq!(next[6], Some(150.0));
         assert_eq!(next[0], None, "GI did not run in that window");
     }
 
@@ -273,11 +286,12 @@ mod tests {
             Mark::Shadows,
             Mark::Ao,
             Mark::Gi,
+            Mark::Clouds,
             Mark::Scene,
             Mark::Bloom,
             Mark::End,
         ];
         assert!(marks.iter().enumerate().all(|(i, &m)| m as usize == i));
-        assert_eq!(MARKS, 7);
+        assert_eq!(MARKS, 8);
     }
 }
