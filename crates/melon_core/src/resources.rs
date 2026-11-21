@@ -231,6 +231,8 @@ pub struct CloudSettings {
     pub thickness: f32,
     /// Size of the cloud shapes; 1 = default.
     pub scale: f32,
+    /// 0 = flat stratus layer, 0.5 = stratocumulus, 1 = towering cumulus.
+    pub cloud_type: f32,
     /// Degrees, compass like the sun azimuth (0 = toward +Z, 90 = toward +X).
     pub wind_direction: f32,
     /// Metres per second.
@@ -245,6 +247,7 @@ impl Default for CloudSettings {
             altitude: 1500.0,
             thickness: 2500.0,
             scale: 1.0,
+            cloud_type: 0.5,
             wind_direction: 0.0,
             wind_speed: 10.0,
         }

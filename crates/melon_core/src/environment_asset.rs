@@ -167,6 +167,9 @@ pub struct CloudsSection {
     /// Size of the cloud shapes; 1 = default.
     #[reflect(@EditHint { min: 0.1, max: 4.0, speed: 0.01, suffix: "", decimals: 2 })]
     pub scale: f32,
+    /// 0 = flat stratus layer, 0.5 = stratocumulus, 1 = towering cumulus.
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.005, suffix: "", decimals: 3 })]
+    pub cloud_type: f32,
     /// Compass direction the wind blows toward, like the sun azimuth.
     #[reflect(@EditHint { min: -180.0, max: 180.0, speed: 0.5, suffix: "°", decimals: 1 })]
     pub wind_direction: f32,
@@ -268,10 +271,16 @@ impl Default for CloudsSection {
             altitude: c.altitude,
             thickness: c.thickness,
             scale: c.scale,
+            cloud_type: c.cloud_type,
             wind_direction: c.wind_direction,
             wind_speed: c.wind_speed,
         }
     }
+}
+
+/// `v` clamped to 0..1, NaN as 0 (`clamp` passes NaN on).
+fn unit(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
 }
 
 impl EnvironmentAsset {
@@ -323,11 +332,12 @@ impl EnvironmentAsset {
             sky_texture,
             sky_intensity: self.sky.texture_intensity,
             clouds: CloudSettings {
-                coverage: self.clouds.coverage.max(0.0).min(1.0),
+                coverage: unit(self.clouds.coverage),
                 density: self.clouds.density.max(0.0),
                 altitude: self.clouds.altitude.max(0.0),
                 thickness: self.clouds.thickness.max(100.0),
                 scale: self.clouds.scale.max(0.1),
+                cloud_type: unit(self.clouds.cloud_type),
                 wind_direction: self.clouds.wind_direction,
                 wind_speed: self.clouds.wind_speed.max(0.0),
             },
@@ -406,6 +416,7 @@ mod tests {
                 altitude: 2000.0,
                 thickness: 3000.0,
                 scale: 1.5,
+                cloud_type: 0.8,
                 wind_direction: 45.0,
                 wind_speed: 20.0,
             },
@@ -420,12 +431,16 @@ mod tests {
                 altitude: 2000.0,
                 thickness: 3000.0,
                 scale: 1.5,
+                cloud_type: 0.8,
                 wind_direction: 45.0,
                 wind_speed: 20.0,
             }
         );
         a.clouds.coverage = 3.0;
         assert_eq!(a.environment(None).clouds.coverage, 1.0);
+        a.clouds.cloud_type = 4.0;
+        assert_eq!(a.environment(None).clouds.cloud_type, 1.0);
+        assert_eq!(CloudsSection::default().cloud_type, 0.5);
     }
 
     #[test]
