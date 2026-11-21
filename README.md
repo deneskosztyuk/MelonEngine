@@ -6,7 +6,7 @@ A from-scratch 3D game engine written in Rust.
 
 | | |
 |---|---|
-| ![The village from above, backlit by the setting sun](docs/images/sich_high_backlit.jpg) | ![The pond under a willow, clouds lit from behind](docs/images/sich_pond.jpg) |
+| ![The low sun behind a birch, a deck of small clouds toward the horizon](docs/images/sich_horizon.jpg) | ![The pond under a willow, clouds lit from behind](docs/images/sich_pond.jpg) |
 
 *The Sich village demo scene (`assets/scenes/sich_demo.ron`): DDGI, cascaded
 sun shadows, SSAO, bloom and volumetric clouds, rendered with the snapshot
