@@ -958,6 +958,9 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   `#[reflect(@EditHint { min, max, speed, suffix, decimals })]` (a drag value;
   `melon_core::EditHint`), `Vec3` fields as `WidgetKind::HdrColor` (colour
   over its largest channel + intensity drag, so values above 1 survive;
+  a picked colour is renormalised to largest channel 1 (`hdr_pick`) and only
+  the drag changes the intensity: the picker reports a change every frame
+  and its own value below 1 once shrank the intensity to ~1e-22;
   `WidgetKind::Color`, used by point / spot light colours, still clamps to
   1). It parses the file once per `AssetServer` version (an error too),
   keeps an unsaved copy in egui memory only while the card is drawn each
@@ -987,8 +990,10 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   (serde). `cloud_params` (steps / light steps / block): Low 24 / 3 / 8,
   Medium 32 / 4 / 4, High 48 / 4 / 4. Clouds pass cost at 2880x1659 on the dev
   GPU (release, min of 3, sun / roof view of the Sich scene, slow clock state):
-  Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms; caps Low 0.5,
-  Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
+  Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms ; after the polish pass
+  (min of 3, slow clock state, base measured alongside) roof Low 0.40 (0.41),
+  Medium 0.70 (0.67), High 0.83 (0.84) and the wide view (look 0,30,-20) Low
+  0.69 (0.69), Medium 1.03 (1.00), High 1.35 (1.32); caps Low 0.5, Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
   (`RenderTimings::clouds` is `None`).
   March: a spherical shell (planet radius 6.36e6 m centred below the origin,
   layer from `altitude` to `altitude + thickness`; camera below, inside and
@@ -1011,11 +1016,25 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   owns these.
   Temporal scheme: half-resolution reconstruction (full resolution cost about
   1.2 ms). Each frame marches one pixel per block x block history pixels
-  (Bayer order, Halton sub-pixel jitter, `update_slot`),
-  and every other pixel is reprojected from the history through the stored
-  representative distance (`R32Float`, < 0 = no data) with the previous camera.
-  History is `Rgba16Float` (rgb radiance, a transmittance) ping-ponged per
-  `CloudView` at half resolution; marched pixels blend into it. A reset
+  (Bayer order, `update_slot`; the Halton sub-pixel jitter in the uniform is
+  not used by the shader), and every other pixel is reprojected from the
+  history through the stored representative distance (`R32Float`, < 0 = no
+  data) with the previous camera, read with a Catmull-Rom filter
+  (`sample_history`, 5 taps; one plain tap when the read lands on a texel
+  centre, i.e. a still camera: a bilinear read blurred the image a little more
+  every frame). History is `Rgba16Float` (rgb radiance, a transmittance)
+  ping-ponged per `CloudView` at half resolution. A marched pixel's n-th march
+  since a reset weighs `max(1 / n, HISTORY_BLEND = 0.15)` (a running mean, then
+  an exponential one); its ray-start jitter (`pixel_jitter`, white hash +
+  golden-ratio step per round) changes once per block^2 frames. Stability
+  (snapshot `--stability`, 1280x720 sky of the Sich scene, sRGB 0-255 over the
+  cloud pixels, still camera, after 8 rounds): mean 0.02-0.05, p99 1, max <= 19
+  (before: mean 0.04-0.13, p99 1-2, max 31-37; the per-round jitter with a 0.3
+  blend made every pixel step by up to 35 each round; a lower flat blend left
+  the first sample's grain, hence the running mean). Tried and dropped: a
+  3 x 3 neighbourhood clamp of the fresh march (+0.12 ms, max 19 -> 11), a
+  fixed jitter (static grain, no averaging), a wind-delta in the reprojection
+  (no gain: 2.7 m of drift per round). A reset
   marches only the normal tile pattern, then `fs_fill` copies each tile's
   marched pixel over the rest (no full march, so no hitch on cuts or slider
   drags; blocky for at most block² frames). Prepass
@@ -1030,13 +1049,24 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   skip works only through the prepass, which must run), no cloud shadows, not
   in GI, IBL or reflections (`ibl.rs` builds from sky colours), thumbnails and
   auxiliary views draw none. GPU tests not about clouds keep coverage 0.
-  Check with `--clouds` / `--cloud-coverage` (snapshot) and the Quality panel's
+  Polish pass (stability, look): shading is softer than first merged: the
+  multiple-scattering octaves weigh 0.65 / 0.4 (were 0.4 / 0.2), the powder
+  darkening mix 0.3 (was 0.5), the ambient floor in the cloud's base 0.6 (was
+  0.35), the detail erosion 0.22 (was 0.32), and the base noise adds a 500 m
+  Perlin octave (period 2 over the 1 km tile) for larger billows between the
+  weather blobs and the 256 m ones. Check with `--clouds` / `--cloud-coverage` (snapshot) and the Quality panel's
   cost bar. Later work: cloud albedo / tint, `march_segment` with a depth limit,
   cloud shadows, clouds in the IBL (ROADMAP).
 - **Checking rendering.** Agents verify rendering with the snapshot example
-  (`cargo run -p melon_render --example snapshot -- <out.png> [overview|low|sun|materials|corner|crowd|cornell|lights|alpha] [--quality low|medium|high|max] [--ao-only] [--no-ao] [--no-shadow] [--no-bloom] [--bloom-only] [--gi off|ssgi|ddgi] [--no-gi] [--gi-only] [--ssgi-res half|quarter] [--size WxH] [--no-lights] [--scene <file.ron> --eye x,y,z --look x,y,z] [--fog <density>] [--pan <deg>] [--hdr-stats] [--no-local-shadows] [--clouds off|low|medium|high] [--cloud-coverage <0..1>]`;
+  (`cargo run -p melon_render --example snapshot -- <out.png> [overview|low|sun|materials|corner|crowd|cornell|lights|alpha] [--quality low|medium|high|max] [--ao-only] [--no-ao] [--no-shadow] [--no-bloom] [--bloom-only] [--gi off|ssgi|ddgi] [--no-gi] [--gi-only] [--ssgi-res half|quarter] [--size WxH] [--no-lights] [--scene <file.ron> --eye x,y,z --look x,y,z] [--fog <density>] [--pan <deg>] [--hdr-stats] [--no-local-shadows] [--clouds off|low|medium|high] [--cloud-coverage <0..1>] [--wind <m/s>] [--sky-only] [--stability <frames>]`;
   `--clouds` picks `RenderQuality::clouds` (default from `--quality`), `--cloud-coverage` overrides the
   coverage of the scene's environment (clouds need coverage > 0; time runs at 60 fps per timed frame, so wind moves);
+  `--wind` sets the cloud wind speed (0 = no drift), `--sky-only` draws no
+  models or lights, `--stability N` renders 520 more frames (history
+  converged), then N frames and prints mean / p99 / max of the frame-to-frame
+  change over the cloud pixels (pixels that differ from the same view without
+  clouds); with `--pan` the error against a fresh view converged on each pose
+  is printed instead (the reference is a cleaner image than any moving frame);
   `--pan` turns the camera each timed frame (temporal bugs such as SSGI
   history); `--hdr-stats` prints NaN / Inf counts and the largest value of
   the HDR image before bloom (one NaN pixel turns the whole frame black

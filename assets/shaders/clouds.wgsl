@@ -187,7 +187,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
         let fbm = d.r * 0.7 + d.g * 0.3;
         // Wispy at the base, billowy at the top.
         let erode = mix(fbm, 1.0 - fbm, clamp(hf * 3.0, 0.0, 1.0));
-        s -= (erode - 0.3) * 0.32 * detail * lod;
+        s -= (erode - 0.3) * 0.22 * detail * lod;
     }
     let shape = clamp(remap(s, thr, thr + 0.25, 0.0, 1.0), 0.0, 1.0);
     // Weather fringes fade in: a sliver of coverage must not give a small hard-edged block.
@@ -207,7 +207,7 @@ fn phase(cos_t: f32, k: f32) -> f32 {
 // The three multiple-scattering phase weights of a ray (octave n scatters
 // 0.5^n as wide with 0.5^n of the energy); constant along the ray.
 fn phase_octaves(cos_t: f32) -> vec3f {
-    return vec3f(phase(cos_t, 1.0), 0.4 * phase(cos_t, 0.5), 0.2 * phase(cos_t, 0.25));
+    return vec3f(phase(cos_t, 1.0), 0.65 * phase(cos_t, 0.5), 0.4 * phase(cos_t, 0.25));
 }
 
 // Sun light reaching a sample with optical depth `od` toward the sun: Beer
@@ -349,7 +349,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
     let lit = any(l.sun_radiance > vec3f(0.0));
     let cos_t = dot(rd, l.sun_dir);
     let ph = phase_octaves(cos_t);
-    let powder_mix = 0.5 * (1.0 - clamp(cos_t, 0.0, 1.0));
+    let powder_mix = 0.3 * (1.0 - clamp(cos_t, 0.0, 1.0));
     // Coarse steps (growing from 0.5x to 1.5x the mean, which is len / steps)
     // cross empty space; the first dense sample backs up half a coarse step
     // and from there on fine steps (sized so a sample absorbs about 0.4,
@@ -408,7 +408,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
             let powder = mix(0.45, 1.0, 1.0 - exp(-od_sun * 2.0));
             sun = l.sun_radiance * sun_scatter(od_sun, ph) * mix(1.0, powder, powder_mix);
         }
-        let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.35, 1.0, clamp(hf, 0.0, 1.0));
+        let ambient = mix(l.ambient_bottom, l.ambient_top, clamp(hf, 0.0, 1.0)) * mix(0.6, 1.0, clamp(hf, 0.0, 1.0));
         let absorbed = 1.0 - exp(-od);
         radiance += trans * absorbed * (sun + ambient);
         dist_sum += t * trans * absorbed;
@@ -494,6 +494,10 @@ fn sample_history(uv: vec2f) -> vec4f {
     let pos = uv * dims;
     let c = floor(pos - 0.5) + 0.5;
     let f = pos - c;
+    // On a texel centre (a still camera) the cubic is one plain tap.
+    if (all(abs(f - round(f)) < vec2f(0.01))) {
+        return textureSampleLevel(prev_tex, history_sampler, uv, 0.0);
+    }
     let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
     let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
     let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
@@ -510,25 +514,6 @@ fn sample_history(uv: vec2f) -> vec4f {
     // The four corner taps are dropped: renormalise.
     sum = max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec4f(0.0));
     return vec4f(sum.rgb, min(sum.a, 1.0));
-}
-
-// A fresh march result limited to the range of the history around where the
-// pixel was last frame (3 x 3 texels, TAA's neighbourhood clamp, in the
-// history's own space): the one marched pixel among a block of reprojected
-// ones cannot pop out of its surroundings.
-fn clamp_to_history(m: vec4f, uv: vec2f) -> vec4f {
-    let centre = vec2i(uv * u.size);
-    let hi_corner = vec2i(u.size) - vec2i(1);
-    var lo = vec4f(1.0e9);
-    var hi = vec4f(-1.0e9);
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let h = textureLoad(prev_tex, clamp(centre + vec2i(x, y), vec2i(0), hi_corner), 0);
-            lo = min(lo, h);
-            hi = max(hi, h);
-        }
-    }
-    return clamp(m, lo, hi);
 }
 
 fn ray_dir(pix: vec2f) -> vec3f {
@@ -556,7 +541,6 @@ fn fs_march(in: VsOut) -> FsOut {
     // Where the point this pixel showed last frame was on screen.
     var have = false;
     var history = vec4f(0.0, 0.0, 0.0, 1.0);
-    var prev_uv = vec2f(0.0);
     var dist = 0.0;
     if (u.history_valid != 0u) {
         dist = textureLoad(prev_dist, px, 0).r;
@@ -565,7 +549,6 @@ fn fs_march(in: VsOut) -> FsOut {
             let puv = clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5;
             if (all(puv >= vec2f(0.0)) && all(puv < vec2f(1.0))) {
                 history = sample_history(puv);
-                prev_uv = puv;
                 have = true;
             }
         }
@@ -592,11 +575,7 @@ fn fs_march(in: VsOut) -> FsOut {
     let m = march_sky(u.eye, ray_dir(in.clip_pos.xy), pixel_jitter(vec2u(px)));
     // A pixel's first turn since a reset replaces its filled-in value.
     let blend = have && u.frame >= u.block * u.block;
-    var fresh = m.color;
-    if (blend) {
-        fresh = clamp_to_history(fresh, prev_uv);
-    }
-    out.color = select(m.color, mix(history, fresh, max(1.0 / f32(u.frame / (u.block * u.block) + 1u), HISTORY_BLEND)), blend);
+    out.color = select(m.color, mix(history, m.color, max(1.0 / f32(u.frame / (u.block * u.block) + 1u), HISTORY_BLEND)), blend);
     out.dist = m.dist;
     return out;
 }
