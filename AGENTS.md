@@ -987,13 +987,12 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   wrapped by the weather tile; `FrameData::time`. `RenderQuality::clouds`:
   `CloudQuality` Off / Low / Medium / High, live per frame, presets Low -> Low,
   Medium -> Medium, High and Max -> High, old quality files load as the default
-  (serde). `cloud_params` (steps / light steps / block): Low 24 / 3 / 8,
-  Medium 32 / 4 / 4, High 48 / 4 / 4. Clouds pass cost at 2880x1659 on the dev
+  (serde). `cloud_params` (steps / light steps / block): Low 18 / 3 / 8,
+  Medium 32 / 3 / 4, High 48 / 4 / 4. Clouds pass cost at 2880x1659 on the dev
   GPU (release, min of 3, sun / roof view of the Sich scene, slow clock state):
-  Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms ; after the polish pass
-  (min of 3, slow clock state, base measured alongside) roof Low 0.40 (0.41),
-  Medium 0.70 (0.67), High 0.83 (0.84) and the wide view (look 0,30,-20) Low
-  0.69 (0.69), Medium 1.03 (1.00), High 1.35 (1.32); caps Low 0.5, Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
+  Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms ; after polish pass 2 (min of 3, base in
+  parentheses) sun / roof / wide: Low 0.26 (0.30) / 0.34 (0.40) / 0.50 (0.62), Medium
+  0.44 (0.50) / 0.58 (0.68) / 0.73 (0.98), High 0.53 (0.62) / 0.69 (0.86) / 0.83 (1.37); caps Low 0.5, Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
   (`RenderTimings::clouds` is `None`).
   March: a spherical shell (planet radius 6.36e6 m centred below the origin,
   layer from `altitude` to `altitude + thickness`; camera below, inside and
@@ -1049,6 +1048,15 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   skip works only through the prepass, which must run), no cloud shadows, not
   in GI, IBL or reflections (`ibl.rs` builds from sky colours), thumbnails and
   auxiliary views draw none. GPU tests not about clouds keep coverage 0.
+  Polish pass 2 (overhead view): the base noise lookup was offset by `weather.ab * 5`
+  (a per-cell offset against 1 km tiles): its gradient stretched the base noise ~10x
+  and folded it into swirls and fibres seen from below; the offset is `* 0.4` now (no
+  fold, tile repeats still hidden). Light-march samples read base density only (detail 0).
+  `SHADOW_FLOOR` adds an isotropic `0.05 * exp(-od * 0.06)` to the sun term so shadowed
+  billows stay lavender-grey. Cost: `MIN_STEP` 210 m (a short stretch through the layer,
+  i.e. looking up, takes fewer samples), transmittance cutoff 0.08 (was 0.03), light march
+  redone every 600 m (was 300), Low 18 steps, Medium 3 light steps. Caps now cover the
+  sun (look -20,5,9.5), roof (0,8,-20) and wide (0,30,-20) views from eye -2,3,18.
   Polish pass (stability, look): shading is softer than first merged: the
   multiple-scattering octaves weigh 0.65 / 0.4 (were 0.4 / 0.2), the powder
   darkening mix 0.3 (was 0.5), the ambient floor in the cloud's base 0.6 (was

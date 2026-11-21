@@ -89,6 +89,9 @@ const HAZE_END: f32 = 80000.0;
 // march since a reset weighs 1 / n (a running mean of its jittered samples,
 // so a still sky converges fast and then stops shimmering), down to this.
 const HISTORY_BLEND: f32 = 0.15;
+const SHADOW_FLOOR: f32 = 0.05;
+// Shortest mean march step in metres (see `march_segment_dist`).
+const MIN_STEP: f32 = 210.0;
 
 struct CloudLight {
     sun_dir: vec3f,
@@ -166,7 +169,7 @@ fn density(p: vec3f, hf: f32, detail: f32, fine: f32) -> f32 {
     let tile = BASE_TILE * u.scale;
     // The base noise tile is 1 km: offset it per weather cell so its repeats
     // do not line up.
-    let boff = vec2f(weather.a, weather.b) * 5.0;
+    let boff = vec2f(weather.a, weather.b) * 0.4;
     let b = textureSampleLevel(base_tex, noise_sampler, vec3f(wp.x / tile + boff.x, hf * u.settings.w / tile, wp.y / tile + boff.y), 0.0);
     // Far away a pixel spans more than the fine octaves: fade them to their
     // mean so they do not alias.
@@ -214,7 +217,10 @@ fn phase_octaves(cos_t: f32) -> vec3f {
 // with three octaves of multiple scattering (each octave extinguishes 0.3x
 // as much).
 fn sun_scatter(od: f32, ph: vec3f) -> f32 {
-    return ph.x * (exp(-od) + 1.2 * exp(-od * 4.0)) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15);
+    return ph.x * (exp(-od) + 1.2 * exp(-od * 4.0)) + ph.y * exp(-od * 0.4) + ph.z * exp(-od * 0.15)
+        // Isotropic floor of the light scattered around inside the body, so
+        // a shadowed billow never goes dark.
+        + SHADOW_FLOOR * exp(-od * 0.06);
 }
 
 // Optical depth from `p` toward the sun: short geometric steps, the last
@@ -355,7 +361,9 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
     // and from there on fine steps (sized so a sample absorbs about 0.4,
     // never longer than a coarse one) integrate the cloud until three empty
     // samples in a row. The light march is redone every 90 m only.
-    let dt_mean = len / f32(max(u.steps, 1u));
+    // A short stretch (looking up through the layer) needs fewer samples:
+    // no step shorter than MIN_STEP.
+    let dt_mean = max(len / f32(max(u.steps, 1u)), MIN_STEP);
     var t = t_min + jitter * dt_mean * 0.5;
     var fine = false;
     var fine_dt = 8.0;
@@ -367,7 +375,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
     var dist_sum = 0.0;
     var weight_sum = 0.0;
     for (var k = 0u; k < u.steps + u.steps / 2u; k++) {
-        if (trans < 0.03 || t >= t_max) {
+        if (trans < 0.08 || t >= t_max) {
             break;
         }
         let dt_coarse = dt_mean * mix(0.5, 1.5, (t - t_min) / len);
@@ -400,7 +408,7 @@ fn march_segment_dist(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, jitter: f32)
         let od = d * EXTINCTION * dt;
         var sun = vec3f(0.0);
         if (lit) {
-            if (t - t_light > 300.0) {
+            if (t - t_light > 600.0) {
                 od_sun = light_optical_depth(p, l.sun_dir);
                 t_light = t;
             }
