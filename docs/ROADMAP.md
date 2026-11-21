@@ -89,6 +89,7 @@ Status marks:
   transitions, shadow distance); point / spot shadows in an atlas with a
   per-quality cap; DDGI injects the sun through its own volume-fitted
   shadow map and injects shadowed local lights.
+- 🧪 P3 Volumetric clouds: raymarched spherical shell in the sky, `.env` `clouds` section (coverage, density, altitude, thickness, scale, cloud type, wind), `RenderQuality::clouds` Off / Low / Medium / High, full-resolution temporal reconstruction. Limits: sky only, no cloud shadows, not in the IBL or reflections.
 - 🧪 P3 LOD: `Lod` component with screen-height levels, hysteresis and
   culling below the last level.
 
@@ -181,6 +182,7 @@ Status marks:
 - ❌ P8 Cameras as components, several cameras, and a Game view next to the
   Scene view (needs per-view uniform and instance buffers first; see
   AGENTS.md "One main render_scene per submit").
+- ❌ P10 Clouds, later: cloud albedo / tint, clouds over geometry (a depth-limited `march_segment`), cloud shadows, clouds in the IBL and reflections.
 - ❌ P10 Particles.
 - ❌ P10 Shader hot reload.
 
@@ -235,7 +237,7 @@ Core features all three share, and where MelonEngine stands.
 | Rendering | Directional, point, spot lights | 🧪 |
 | Rendering | Shadows (cascades, point/spot) | 🧪 |
 | Rendering | Global illumination / ambient | ✅ DDGI or SSGI, IBL 🧪 |
-| Rendering | Sky / environment | ✅ procedural sky, fog; HDR sky 🧪; `WorldEnvironment` + `.env` asset ✅ |
+| Rendering | Sky / environment | ✅ procedural sky, fog; HDR sky 🧪; volumetric clouds 🧪; `WorldEnvironment` + `.env` asset ✅ |
 | Rendering | Post-processing (bloom, AO, exposure) | 🟡 no exposure |
 | Rendering | Anti-aliasing | ✅ MSAA 1/2/4, alpha-to-coverage 🧪 |
 | Rendering | Culling, instancing, LOD | 🧪 |
