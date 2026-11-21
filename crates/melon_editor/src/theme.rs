@@ -39,6 +39,18 @@ pub mod colors {
     pub const AXIS_X: Color32 = ERROR;
     pub const AXIS_Y: Color32 = SUCCESS;
     pub const AXIS_Z: Color32 = ACCENT_HOVER;
+    /// Inspector category bar (one per component) and its title.
+    pub const CATEGORY_FILL: Color32 = Color32::from_rgb(0x2b, 0x30, 0x38);
+    pub const CATEGORY_TEXT: Color32 = TEXT;
+    /// Inspector sub-section background by nesting depth.
+    pub const SECTION_FILLS: [Color32; 3] = [
+        Color32::from_rgb(0x22, 0x26, 0x2c),
+        Color32::from_rgb(0x28, 0x2d, 0x34),
+        Color32::from_rgb(0x2e, 0x33, 0x3b),
+    ];
+    /// Revert-to-default arrow and the "(N changes)" text.
+    pub const REVERT: Color32 = WARNING;
+    pub const CHANGE_COUNT: Color32 = TEXT_MUTED;
     /// Quality settings rows, alternating.
     pub const QUALITY_ROWS: [Color32; 2] = [SURFACE, SURFACE_RAISED];
     /// Per-pass colours: the row dot and its cost bar segment.
@@ -62,6 +74,10 @@ pub mod sizes {
     pub const RADIUS: u8 = 3;
     pub const INPUT_HEIGHT: f32 = 24.0;
     pub const ROW_HEIGHT: f32 = 26.0;
+    /// Inspector property rows: share of the width the label column takes,
+    /// and the indent of a nested section.
+    pub const LABEL_FRACTION: f32 = 0.4;
+    pub const INDENT: f32 = 10.0;
     pub const LEFT_PANE: f32 = 220.0;
     pub const RIGHT_PANE: f32 = 260.0;
     pub const BOTTOM_PANE: f32 = 200.0;
@@ -178,6 +194,15 @@ mod tests {
         assert_eq!(colors::ERROR, egui::Color32::from_rgb(0xe0, 0x56, 0x56));
         assert_eq!(sizes::MENU_HEIGHT, 28.0);
         assert_eq!(sizes::STATUS_HEIGHT, 23.0);
+    }
+
+    #[test]
+    fn inspector_tokens() {
+        assert_eq!(sizes::LABEL_FRACTION, 0.4);
+        assert_eq!(sizes::INDENT, 10.0);
+        assert_eq!(colors::SECTION_FILLS.len(), 3);
+        assert_eq!(colors::CATEGORY_TEXT, colors::TEXT);
+        assert_eq!(colors::REVERT, colors::WARNING);
     }
 
     #[test]

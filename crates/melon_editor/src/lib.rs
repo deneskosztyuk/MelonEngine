@@ -40,6 +40,7 @@ pub mod physics_settings;
 pub mod play;
 pub mod player_settings;
 pub mod project_settings;
+pub mod property;
 pub mod quality_settings;
 pub mod scene;
 pub mod spin_slider;
