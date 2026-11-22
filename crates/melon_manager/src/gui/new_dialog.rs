@@ -21,6 +21,8 @@ pub struct NewDialog {
     pub preview: Result<PathBuf, String>,
     /// The default parent, which Create makes when it is missing.
     pub default_parent: PathBuf,
+    /// `git` was missing when the dialog opened.
+    pub git_missing: bool,
     focus_name: bool,
 }
 
@@ -44,6 +46,7 @@ impl NewDialog {
             open_when_created: true,
             error: None,
             preview: Err(String::new()),
+            git_missing: !crate::template::git_available(),
             focus_name: true,
         };
         d.update_preview(engine_root);
@@ -115,11 +118,17 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
                 ui.label(" ");
             }
             Err(e) => {
-                ui.label(RichText::new(e).color(colors::ERROR));
+                ui.label(RichText::new(format!("\u{2717} {e}")).color(colors::ERROR));
             }
         }
         if let Some(e) = &d.error {
-            ui.label(RichText::new(e).color(colors::ERROR));
+            ui.label(RichText::new(format!("\u{2717} {e}")).color(colors::ERROR));
+        }
+        if d.git_missing {
+            ui.label(
+                RichText::new("git was not found. The project is created without a repository.")
+                    .color(colors::WARNING),
+            );
         }
         ui.add_space(sizes::SPACING);
         ui.horizontal(|ui| {

@@ -139,17 +139,23 @@ fn elapsed_text(b: &BuildView) -> String {
 
 fn log(ui: &mut Ui, lines: &[String], follow: bool, error_at: Option<usize>) {
     let row = ui.text_style_height(&TextStyle::Monospace);
-    ScrollArea::vertical()
-        .auto_shrink(false)
-        .stick_to_bottom(follow)
-        .show_rows(ui, row, lines.len(), |ui, range| {
-            for i in range {
-                let mut text = RichText::new(&lines[i]).monospace();
-                if error_at == Some(i) {
-                    text = text.color(colors::ERROR);
-                }
-                ui.add(egui::Label::new(text).truncate());
-            }
+    egui::Frame::new()
+        .fill(colors::CHROME)
+        .stroke(egui::Stroke::new(1.0, colors::BORDER))
+        .inner_margin(sizes::SPACING)
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .auto_shrink(false)
+                .stick_to_bottom(follow)
+                .show_rows(ui, row, lines.len(), |ui, range| {
+                    for i in range {
+                        let mut text = RichText::new(&lines[i]).monospace();
+                        if error_at == Some(i) {
+                            text = text.color(colors::ERROR);
+                        }
+                        ui.add(egui::Label::new(text).truncate());
+                    }
+                });
         });
 }
 
@@ -208,16 +214,13 @@ pub fn show_failure(ui: &mut Ui, b: &BuildView, actions: &mut Vec<Action>) {
     let shown: VecDeque<String> = b.displayed().into();
     let start = shown.len().saturating_sub(FAILURE_LINES);
     let error_at = first_error(&shown);
-    if let Some(i) = error_at {
-        ui.label(RichText::new(&shown[i]).monospace().color(colors::ERROR));
-    }
     ui.add_space(sizes::SPACING);
     let tail: Vec<String> = shown.iter().skip(start).cloned().collect();
     let error_in_tail = error_at.and_then(|i| i.checked_sub(start));
     ui.allocate_ui(
         egui::vec2(
             ui.available_width(),
-            (ui.available_height() - sizes::INPUT_HEIGHT - 2.0 * sizes::SPACING).max(0.0),
+            (ui.available_height() - sizes::INPUT_HEIGHT - 4.0 * sizes::SPACING).max(0.0),
         ),
         |ui| log(ui, &tail, false, error_in_tail),
     );
@@ -226,13 +229,21 @@ pub fn show_failure(ui: &mut Ui, b: &BuildView, actions: &mut Vec<Action>) {
         if ui.add(Button::new("Retry").fill(colors::ACCENT)).clicked() {
             actions.push(Action::Retry);
         }
-        if ui.button("Copy log").clicked() {
+        if ui
+            .button("Copy log")
+            .on_hover_text("Copy the whole log to the clipboard")
+            .clicked()
+        {
             ui.ctx().copy_text(b.full_log());
         }
         if ui.button("Open Folder").clicked() {
             actions.push(Action::OpenFolder);
         }
-        if ui.button("Back").clicked() {
+        if ui
+            .button("Back")
+            .on_hover_text("Return to the project list")
+            .clicked()
+        {
             actions.push(Action::Back);
         }
     });
@@ -246,12 +257,20 @@ pub fn crash_banner(ui: &mut Ui, b: &BuildView, code: i32, actions: &mut Vec<Act
         .inner_margin(sizes::SPACING)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(b.closed_text(code)).color(colors::ERROR));
-                if ui.button("Show log").clicked() {
-                    actions.push(Action::ShowLog);
-                }
-                if ui.button("Reopen").clicked() {
+                ui.label(RichText::new(b.closed_text(code)).color(colors::ERROR_TEXT));
+                if ui
+                    .add(Button::new("Reopen").fill(colors::ACCENT))
+                    .on_hover_text("Open the project in the editor again")
+                    .clicked()
+                {
                     actions.push(Action::Reopen);
+                }
+                if ui
+                    .button("Show log")
+                    .on_hover_text("Show the build log")
+                    .clicked()
+                {
+                    actions.push(Action::ShowLog);
                 }
             });
         });
@@ -267,7 +286,7 @@ pub fn running_strip(ui: &mut Ui, b: &BuildView, actions: &mut Vec<Action>) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Running: {}", b.name)).color(colors::SUCCESS));
-                if ui.button("Stop").clicked() {
+                if ui.button("Stop").on_hover_text("Stop the game").clicked() {
                     actions.push(Action::Cancel);
                 }
             });

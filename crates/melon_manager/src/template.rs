@@ -216,6 +216,11 @@ fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
         .filter(|o| o.status.success())
 }
 
+/// Whether `git` runs; the New project dialog warns when it does not.
+pub fn git_available() -> bool {
+    git(Path::new("."), &["--version"]).is_some()
+}
+
 /// Never changes git config; no commit without a configured `user.name`.
 fn init_git(dir: &Path) -> Option<String> {
     if git(dir, &["--version"]).is_none() {

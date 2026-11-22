@@ -518,6 +518,12 @@ impl ManagerState {
     fn key(&mut self, key: egui::Key, mods: egui::Modifiers) {
         use egui::Key::*;
         let ctrl = mods.command;
+        if matches!(self.view, View::Failure) {
+            if key == Escape {
+                self.apply(Action::Back);
+            }
+            return;
+        }
         if !matches!(self.view, View::List) {
             return;
         }
@@ -955,6 +961,23 @@ mod tests {
         s.tick();
         assert!(matches!(s.view, View::Failure) && s.launch.is_some());
         s.apply(Action::Back);
+        assert!(matches!(s.view, View::List) && s.launch.is_none());
+    }
+
+    #[test]
+    fn escape_on_failure_view_goes_back() {
+        let (mut s, _) = launched(
+            "failure_esc",
+            Target::Editor,
+            vec![Phase::Exited {
+                code: 101,
+                ran: false,
+            }],
+        );
+        s.tick();
+        s.tick();
+        assert!(matches!(s.view, View::Failure));
+        key(&mut s, egui::Key::Escape);
         assert!(matches!(s.view, View::List) && s.launch.is_none());
     }
 

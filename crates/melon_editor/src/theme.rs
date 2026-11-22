@@ -23,6 +23,14 @@ pub mod colors {
     pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x41, 0x49, 0x56);
     pub const TEXT: Color32 = Color32::from_rgb(0xe1, 0xe5, 0xeb);
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x89, 0x91, 0x9d);
+    /// Secondary text (paths, versions, times) that keeps 4.5:1 on row fills.
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xa4, 0xab, 0xb6);
+    /// Text of a missing or disabled item, between TEXT_MUTED and TEXT_SECONDARY.
+    pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0xa0, 0xa6, 0xb0);
+    /// Small error text on row fills (ERROR is too dark there).
+    pub const ERROR_TEXT: Color32 = Color32::from_rgb(0xf0, 0x80, 0x80);
+    /// Hover fill of a list row, lighter than both alternating row fills.
+    pub const ROW_HOVER: Color32 = Color32::from_rgb(0x45, 0x4b, 0x54);
     pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x79, 0xcf);
     pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x3e, 0x8b, 0xe2);
     pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0x23, 0x47, 0x6f);

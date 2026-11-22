@@ -266,7 +266,7 @@ fn row(
             egui::StrokeKind::Inside,
         );
     } else if resp.hovered() {
-        painter.rect_filled(rect, radius, colors::SURFACE_RAISED);
+        painter.rect_filled(rect, radius, colors::ROW_HOVER);
     } else {
         painter.rect_filled(rect, radius, colors::INSPECTOR_ROWS[index % 2]);
     }
@@ -277,9 +277,16 @@ fn row(
     let body = TextStyle::Body.resolve(ui.style());
     let small = TextStyle::Small.resolve(ui.style());
     let ink = if r.missing {
-        colors::TEXT_MUTED
+        colors::TEXT_DISABLED
     } else {
         colors::TEXT
+    };
+    let meta = if r.missing {
+        colors::TEXT_MUTED
+    } else if selected {
+        colors::TEXT
+    } else {
+        colors::TEXT_SECONDARY
     };
     let char_width = painter
         .layout_no_wrap("0".into(), small.clone(), ink)
@@ -302,7 +309,7 @@ fn row(
         if r.entry.favourite {
             colors::WARNING
         } else {
-            colors::BORDER_STRONG
+            colors::TEXT_MUTED
         },
     );
     if star_resp.clicked() {
@@ -359,7 +366,7 @@ fn row(
             Align2::LEFT_BOTTOM,
             v,
             small.clone(),
-            colors::TEXT_MUTED,
+            meta,
         );
     }
     let left_width = (right - left) * LEFT_SHARE;
@@ -369,7 +376,7 @@ fn row(
         Align2::LEFT_TOP,
         middle_truncate(&path_text, (left_width / char_width) as usize),
         small.clone(),
-        colors::TEXT_MUTED,
+        meta,
     );
 
     // Right column: last opened, then the state line.
@@ -378,7 +385,7 @@ fn row(
         Align2::RIGHT_BOTTOM,
         relative_time(r.entry.last_opened, now),
         small.clone(),
-        colors::TEXT_MUTED,
+        colors::TEXT_SECONDARY,
     );
     let right_chars = ((right - left) * (1.0 - LEFT_SHARE) / char_width) as usize;
     let state_line = |text: String, color| {
@@ -405,7 +412,7 @@ fn row(
             colors::SUCCESS,
         );
     } else if let Some(e) = &r.error {
-        state_line(e.clone(), colors::ERROR);
+        state_line(e.clone(), colors::ERROR_TEXT);
     } else {
         match &r.engine {
             EngineState::NotFound(p) => {
