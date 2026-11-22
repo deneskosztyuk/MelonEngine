@@ -107,8 +107,6 @@ pub enum PendingOperation {
     NewScene,
     /// File > Exit: the host saves the layout and closes the window.
     Exit,
-    /// File > Close Project: like Exit; the host then returns to the project manager.
-    CloseProject,
 }
 
 enum DialogChannel {
@@ -1110,7 +1108,7 @@ impl Editor {
     pub fn run_pending_operation(&mut self, world: &mut World) -> bool {
         match self.take_pending_operation() {
             None => false,
-            Some(PendingOperation::Exit | PendingOperation::CloseProject) => {
+            Some(PendingOperation::Exit) => {
                 self.save_layout();
                 true
             }
@@ -1205,7 +1203,7 @@ impl Editor {
     /// Act on the answer to "Close project?".
     pub fn resolve_close(&mut self, confirmed: bool) {
         if std::mem::take(&mut self.confirm_close) && confirmed {
-            self.pending_operation = Some(PendingOperation::CloseProject);
+            self.pending_operation = Some(PendingOperation::Exit);
         }
     }
 
@@ -4890,7 +4888,7 @@ Connections:  {
         assert!(!editor.confirm_close);
         assert!(matches!(
             editor.pending_operation,
-            Some(PendingOperation::CloseProject)
+            Some(PendingOperation::Exit)
         ));
         assert!(editor.run_pending_operation(&mut world), "host exits");
         let _ = std::fs::remove_dir_all(&root);

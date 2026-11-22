@@ -254,7 +254,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   sample it through `ViewportTarget::ui_view()` (non-sRGB), or it darkens.
 - **Close Project (`return_path.rs`).** File > Close Project (Ctrl+Shift+W,
   not while typing; enabled in every state) stops Play, asks "Close
-  project?" (`confirm_close`), then `PendingOperation::CloseProject` makes
+  project?" (`confirm_close`), then `PendingOperation::Exit` makes
   `run_pending_operation` save the layout and return `true`. Every editor
   exit (that, Exit, window X) ends in the host's `return_to_manager`, once,
   after the event loop: `return_action(MELON_MANAGER_EXE, config_dir()/

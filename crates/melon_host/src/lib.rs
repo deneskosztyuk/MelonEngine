@@ -1029,11 +1029,7 @@ fn return_to_manager() {
     match return_action(std::env::var_os("MELON_MANAGER_EXE"), &path_file) {
         ReturnAction::Exit => {}
         ReturnAction::Spawn(exe) => {
-            let mut command = std::process::Command::new(&exe);
-            if let Some(dir) = exe.parent() {
-                command.current_dir(dir);
-            }
-            if let Err(error) = command.spawn() {
+            if let Err(error) = manager_command(&exe).spawn() {
                 tracing::error!(%error, exe = %exe.display(), "could not start the project manager");
             }
         }
@@ -1041,9 +1037,42 @@ fn return_to_manager() {
     }
 }
 
+/// The manager command: own folder as cwd, no inherited stdio and, on Windows,
+/// no console or Ctrl+C shared with the terminal the editor was started from.
+#[cfg(feature = "editor")]
+fn manager_command(exe: &std::path::Path) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(exe);
+    if let Some(dir) = exe.parent() {
+        command.current_dir(dir);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn manager_command_runs_in_its_folder() {
+        let exe = std::env::temp_dir()
+            .join("melon_mgr")
+            .join("melon_manager.exe");
+        let command = manager_command(&exe);
+        assert_eq!(command.get_program(), exe.as_os_str());
+        assert_eq!(command.get_current_dir(), exe.parent());
+    }
 
     fn cwd() -> std::path::PathBuf {
         std::env::temp_dir().join("melon_args")
