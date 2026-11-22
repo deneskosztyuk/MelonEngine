@@ -19,7 +19,7 @@ in verbatim.
 | `crates/melon_editor` | egui editor (ADR-0001): dock layout (`layout.rs`, `EditorTab`), theme tokens (`theme.rs`), console (`console.rs`, fed by `tracing`), content browser (`content.rs` state and logic, `content_view.rs` drawing), Content Drawer (`drawer.rs`), asset `.meta` files (`asset_db.rs`), file operations (`asset_ops.rs`), viewport logic (`viewport.rs`), gizmo math (`gizmo.rs`), play/pause/stop (`play.rs`), scene wrappers that add physics (`scene.rs`; the scene code itself is `melon_core::scene`), undo history (`history.rs`), the `.env` Inspector card (`environment_card.rs`), Project Settings window (`project_settings.rs`, with `quality_settings.rs`, `audio_settings.rs`, `player_settings.rs`), File > Build (`build_window.rs`). |
 | `crates/melon_test_game` | The in-engine test game: `GamePlugin` as an `rlib` + `dylib`, hot-reloaded in dev builds. |
 | `crates/melon_test_editor` | Editor exe for the test game (`main.rs` picks `GameSource`: hot-reload dll or static plugin), embeds the icon (`build.rs`, `icon.rc`). Its empty `lib.rs` makes `just game` build the game dylib. The shape copied into generated projects' `<crate>_editor`. |
-| `crates/melon_host` | Library (`editor_main`, `run_player`, `GameSource`): winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). `bin/melon_package.rs` still exists. No render pass code. |
+| `crates/melon_host` | Library (`editor_main`, `run_player`, `GameSource`): winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). No render pass code. |
 | `assets/models` | glTF models. `cube.glb` loads at startup. `review/` holds the snapshot scene's material test models (`grey_cube`, `material_spheres`, `normal_panel`, `emissive_cube`, `red_panel`, `green_panel`), written by `cargo run -p melon_render --example gen_review_assets` from the repo root; commit them when regenerated. |
 | `assets/shaders` | WGSL shaders, compiled in with `wgpu::include_wgsl!` (no runtime reload). Shared pieces are prepended with `concat!(include_str!(..))` (WGSL has no include): `mesh.wgsl` = `gi_common` + `ddgi_common` + `gi_ddgi` + `gi_ssgi` + `mesh`; `ddgi_update.wgsl` = `gi_common` + `ddgi_common` + it; `ssgi.wgsl` = `gi_common` + it. `clouds.wgsl` (own pipeline, the march) and `clouds_noise.wgsl` (compute, run once by `Clouds::build_noise`); `sky.wgsl` reads the cloud target (group 1). |
 
@@ -570,12 +570,15 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   resolved against the model's pack path). Settings loaders
   (`ron_file::load`) read `config/*.ron` from the installed pack
   (`pack::install`) without a disk fallback.
-- **Packaging.** `melon_package` (its `just package` recipe moves to project justfiles) and the
-  editor's File > Build run the same steps: `build_player` builds the
-  player with `cargo build -p melon_host --release --no-default-features
-  --target-dir target/package` and `RUSTFLAGS=-C target-feature=+crt-static`,
-  then `package_game` writes `<out>/<GameName>/<GameName>.exe` and
-  `game.pak`. The separate target dir keeps the changed flags from
+- **Packaging.** A project's editor binary with `--package <out> [--no-build]`
+  (`melon_host::package_cli`) and the editor's File > Build run the same
+  steps: `build_player` builds the project's player crate (`<crate>_player`,
+  from `melon.project.ron`) with `cargo build -p <player_crate> --release
+  --no-default-features --target-dir target/package` and `RUSTFLAGS=-C target-feature=+crt-static`,
+  then `package_game` writes `<out>/<GameName>/<GameName>.exe` (the built
+  `<player_crate>.exe`, renamed) and `game.pak`. Without `melon.project.ron`
+  File > Build shows "Building needs melon.project.ron in <root>." (the engine
+  repo has none). The separate target dir keeps the changed flags from
   rebuilding the normal release. Nothing else ships: the static C runtime
   needs no VC++ redistributable, and the player asks wgpu for the DX12
   **FXC** shader compiler (`Renderer::new_with_dx12_compiler`; FXC is part of
@@ -595,7 +598,8 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   (about 1.0 s with DXC), then 60 frames in 0.5 s.
   End-to-end check: `cargo test -p melon_host --test package_smoke --
   --ignored` (builds the player, packages a temp project, runs it with
-  `--frames 30`).
+  `--frames 30`); it is ignored and uses a placeholder crate until Task 9
+  (generated project) points it at a real `<crate>_player`.
 - **Light direction sign.** `Light::direction` is the direction light travels
   (from the light into the scene). Shaders want the opposite; pass
   `Light::to_light()`.

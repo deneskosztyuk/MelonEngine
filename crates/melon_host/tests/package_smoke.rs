@@ -12,6 +12,11 @@ use std::time::{Duration, Instant};
 use melon_core::PlayerSettings;
 use melon_core::package::{build_player, package_game};
 
+// TODO(Task 9 of the project manager plan): the engine repo has no player crate
+// any more. These checks stay ignored until they use the generated project's
+// `<crate>_player`; this name is a placeholder.
+const PLAYER_CRATE: &str = "melon_player";
+
 const SCENE: &str = r#"(
     version: 6,
     entities: [
@@ -36,6 +41,7 @@ fn packaged_game_starts_loads_its_scene_and_exits_cleanly() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let exe = build_player(
         &workspace,
+        PLAYER_CRATE,
         &mut |line| eprintln!("{line}"),
         &AtomicBool::new(false),
     )
@@ -90,8 +96,13 @@ fn packaged_game_starts_loads_its_scene_and_exits_cleanly() {
 /// Package a project whose `config/player.ron` is `player_ron` and run it.
 fn run_packaged(name: &str, player_ron: &str) -> (std::process::ExitStatus, String) {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let exe =
-        build_player(&workspace, &mut |_| {}, &AtomicBool::new(false)).expect("player builds");
+    let exe = build_player(
+        &workspace,
+        PLAYER_CRATE,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .expect("player builds");
     let root = std::env::temp_dir().join(format!("melon_smoke_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();

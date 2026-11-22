@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 mod game_loader;
 #[cfg_attr(not(feature = "editor"), allow(dead_code))]
 mod pacing;
+#[cfg(feature = "editor")]
+mod package_cli;
 mod player;
 
 #[cfg(feature = "editor")]
@@ -334,16 +336,32 @@ pub enum GameSource {
 pub struct EditorArgs {
     pub root: PathBuf,
     pub play: bool,
+    pub package: Option<PackageArgs>,
 }
 
-/// `--project <dir>` (relative to `cwd`) and `--play`. The root defaults to `cwd`.
+/// `--package <out> [--no-build]`: package the project instead of opening the editor.
+#[derive(Debug, PartialEq)]
+pub struct PackageArgs {
+    pub out: PathBuf,
+    pub build: bool,
+}
+
+/// `--project <dir>` (relative to `cwd`), `--play`, `--package <out>` and
+/// `--no-build`. The root defaults to `cwd`.
 pub fn parse_editor_args(args: &[String], cwd: &Path) -> Result<EditorArgs, String> {
     let mut root = cwd.to_path_buf();
     let mut play = false;
+    let mut out = None;
+    let mut build = true;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--play" => play = true,
+            "--no-build" => build = false,
+            "--package" => {
+                let dir = args.next().ok_or("--package needs an output folder")?;
+                out = Some(cwd.join(dir));
+            }
             "--project" => {
                 let dir = args.next().ok_or("--project needs a folder")?;
                 root = cwd.join(dir);
@@ -352,7 +370,12 @@ pub fn parse_editor_args(args: &[String], cwd: &Path) -> Result<EditorArgs, Stri
         }
     }
     let root = std::path::absolute(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    Ok(EditorArgs { root, play })
+    let package = out.map(|out| PackageArgs { out, build });
+    Ok(EditorArgs {
+        root,
+        play,
+        package,
+    })
 }
 
 /// The player entry point (`--frames N` is read from the process arguments).
@@ -944,6 +967,11 @@ pub fn editor_main(game: GameSource) -> std::process::ExitCode {
         .map_err(|e| e.to_string())
         .and_then(|cwd| parse_editor_args(&args, &cwd));
     match parsed {
+        Ok(EditorArgs {
+            root,
+            package: Some(package),
+            ..
+        }) => package_cli::package_cli(&root, &package),
         Ok(parsed) => run_editor(parsed.root, game, parsed.play),
         Err(error) => {
             eprintln!("{error}");
@@ -1023,6 +1051,26 @@ mod tests {
     #[test]
     fn args_play() {
         assert!(parse_editor_args(&args(&["--play"]), &cwd()).unwrap().play);
+    }
+
+    #[test]
+    fn args_package() {
+        let parsed = parse_editor_args(&args(&["--package", "out", "--no-build"]), &cwd()).unwrap();
+        assert_eq!(
+            parsed.package,
+            Some(PackageArgs {
+                out: cwd().join("out"),
+                build: false
+            })
+        );
+        let parsed = parse_editor_args(&args(&["--package", "out"]), &cwd()).unwrap();
+        assert!(parsed.package.unwrap().build);
+    }
+
+    #[test]
+    fn args_package_needs_value() {
+        let error = parse_editor_args(&args(&["--package"]), &cwd()).unwrap_err();
+        assert_eq!(error, "--package needs an output folder");
     }
 
     #[test]
