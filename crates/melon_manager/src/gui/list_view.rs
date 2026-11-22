@@ -3,8 +3,9 @@
 use egui::{Align, Align2, Button, CornerRadius, Layout, RichText, Sense, Stroke, TextStyle, Ui};
 use melon_editor::theme::{colors, sizes};
 
+use super::build_view;
 use super::new_dialog;
-use super::state::{Action, ManagerState, middle_truncate, relative_time};
+use super::state::{Action, ManagerState, View, middle_truncate, relative_time};
 use crate::store::{EngineState, Row, Sort};
 
 /// Share of a row's width the name and path column may use.
@@ -16,6 +17,8 @@ const EMPTY_BUTTONS_WIDTH: f32 = 190.0;
 const NEW_TIP: &str = "Create a new game project (Ctrl+N)";
 const IMPORT_TIP: &str = "Add an existing project folder (Ctrl+I)";
 const LOCATE_TIP: &str = "Point to the project's new folder";
+const OPEN_TIP: &str = "Open the selected project in the editor (Enter)";
+const RUN_TIP: &str = "Build and start the game without the editor (Ctrl+Enter)";
 const REMOVE_TIP: &str = "Remove from this list. Files stay on disk (Del)";
 
 pub fn show(ui: &mut Ui, state: &mut ManagerState) {
@@ -34,6 +37,24 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState) {
             .collect()
     });
     let mut actions = Vec::new();
+
+    if !matches!(state.view, View::List) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(colors::SURFACE)
+                    .inner_margin(sizes::SPACING),
+            )
+            .show(ui, |ui| match (&state.view, state.launch.as_mut()) {
+                (View::Build, Some(b)) => build_view::show_build(ui, b, &mut actions),
+                (_, Some(b)) => build_view::show_failure(ui, b, &mut actions),
+                _ => {}
+            });
+        for action in actions {
+            state.apply(action);
+        }
+        return;
+    }
 
     egui::Panel::top("toolbar")
         .exact_size(sizes::TOOLBAR_HEIGHT)
@@ -58,6 +79,12 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState) {
                 .inner_margin(sizes::SPACING),
         )
         .show(ui, |ui| {
+            if let Some((b, code)) = &state.crash {
+                build_view::crash_banner(ui, b, *code, &mut actions);
+            }
+            if let Some(b) = state.launch.as_ref().filter(|b| !b.is_finished()) {
+                build_view::running_strip(ui, b, &mut actions);
+            }
             strip(ui, state, &mut actions);
             state.drop_hidden_selection();
             list(ui, state, &mut actions);
@@ -79,6 +106,7 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState) {
 
 fn toolbar(ui: &mut Ui, state: &ManagerState, actions: &mut Vec<Action>) {
     let selected = state.selected.is_some();
+    let free = selected && !state.busy();
     ui.horizontal(|ui| {
         if ui
             .add(Button::new("New Project").fill(colors::ACCENT))
@@ -91,20 +119,23 @@ fn toolbar(ui: &mut Ui, state: &ManagerState, actions: &mut Vec<Action>) {
             actions.push(Action::Import);
         }
         ui.separator();
-        let mut button = |ui: &mut Ui, label: &str, tip: &str, action: Action| {
-            let r = ui.add_enabled(selected, Button::new(label));
+        let mut button = |ui: &mut Ui, label: &str, tip: &str, enabled: bool, action: Action| {
+            let r = ui.add_enabled(enabled, Button::new(label));
             if r.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
                 actions.push(action);
             }
         };
+        button(ui, "Open", OPEN_TIP, free, Action::Open);
+        button(ui, "Run Game", RUN_TIP, free, Action::Run);
         button(
             ui,
             "Open Folder",
             "Show the project folder in the file manager",
+            selected,
             Action::OpenFolder,
         );
         ui.separator();
-        button(ui, "Remove from list", REMOVE_TIP, Action::Remove);
+        button(ui, "Remove from list", REMOVE_TIP, selected, Action::Remove);
     });
 }
 
@@ -148,6 +179,7 @@ fn list(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let busy = state.busy();
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -155,7 +187,15 @@ fn list(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
                 let r = &state.rows[i];
                 let selected = state.selected.as_ref() == Some(&r.entry.path);
                 let reveal = selected && state.reveal_selected;
-                row(ui, r, (index, selected, reveal), now, actions);
+                let running = state.running_path() == Some(r.entry.path.as_path());
+                row(
+                    ui,
+                    r,
+                    (index, selected, reveal),
+                    (running, busy),
+                    now,
+                    actions,
+                );
             }
         });
     state.reveal_selected = false;
@@ -204,6 +244,7 @@ fn row(
     ui: &mut Ui,
     r: &Row,
     (index, selected, reveal): (usize, bool, bool),
+    (running, busy): (bool, bool),
     now: u64,
     actions: &mut Vec<Action>,
 ) {
@@ -351,6 +392,18 @@ fn row(
     };
     if r.missing {
         state_line("Folder not found".into(), colors::WARNING);
+    } else if running {
+        let galley = painter.layout_no_wrap("Running".into(), small.clone(), colors::SUCCESS);
+        let dot = egui::pos2(
+            right - galley.size().x - sizes::SPACING,
+            mid + galley.size().y / 2.0,
+        );
+        painter.circle_filled(dot, 3.0, colors::SUCCESS);
+        painter.galley(
+            egui::pos2(right - galley.size().x, mid),
+            galley,
+            colors::SUCCESS,
+        );
     } else if let Some(e) = &r.error {
         state_line(e.clone(), colors::ERROR);
     } else {
@@ -403,14 +456,19 @@ fn row(
             } else {
                 "Add to favourites"
             };
-            let mut items = vec![("Open Folder", Action::OpenFolder)];
+            let mut items = vec![
+                ("Open", Action::Open),
+                ("Run Game", Action::Run),
+                ("Open Folder", Action::OpenFolder),
+            ];
             if r.missing {
                 items.push(("Locate", Action::Locate));
             }
             items.push((fav, Action::ToggleFavourite));
             items.push(("Remove from list", Action::Remove));
             for (label, action) in items {
-                if ui.button(label).clicked() {
+                let enabled = !(busy && matches!(action, Action::Open | Action::Run));
+                if ui.add_enabled(enabled, Button::new(label)).clicked() {
                     actions.push(Action::Select(path.clone()));
                     actions.push(action);
                     ui.close();

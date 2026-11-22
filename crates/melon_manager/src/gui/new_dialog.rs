@@ -14,6 +14,7 @@ pub struct NewDialog {
     pub name: String,
     pub parent: PathBuf,
     pub create_folder: bool,
+    pub open_when_created: bool,
     /// A failure of Create itself, shown under the preview.
     pub error: Option<String>,
     /// The folder Create would make, or the first rule broken.
@@ -40,6 +41,7 @@ impl NewDialog {
             default_parent: parent.clone(),
             parent,
             create_folder: true,
+            open_when_created: true,
             error: None,
             preview: Err(String::new()),
             focus_name: true,
@@ -100,6 +102,7 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
         changed |= ui
             .checkbox(&mut d.create_folder, "Create a folder for the project")
             .changed();
+        ui.checkbox(&mut d.open_when_created, "Open when created");
         ui.add_space(sizes::SPACING);
         match &d.preview {
             Ok(path) => {

@@ -46,6 +46,9 @@ pub struct Launch {
     ran: bool,
     /// Exit code and the deadline for the pipes to reach EOF.
     exiting: Option<(i32, Instant)>,
+    /// Tests: phases handed out one per `poll`, ending the real child's say.
+    #[cfg(test)]
+    script: Option<VecDeque<Phase>>,
 }
 
 impl Launch {
@@ -97,11 +100,20 @@ impl Launch {
             started: Instant::now(),
             ran: false,
             exiting: None,
+            #[cfg(test)]
+            script: None,
         })
     }
 
     /// Drains new log lines, updates the phase and checks whether the child exited.
     pub fn poll(&mut self) -> &Phase {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            if let Some(p) = script.pop_front() {
+                self.phase = p;
+            }
+            return &self.phase;
+        }
         if matches!(self.phase, Phase::Exited { .. } | Phase::Cancelled) {
             return &self.phase;
         }
@@ -122,6 +134,16 @@ impl Launch {
             };
         }
         &self.phase
+    }
+
+    /// Tests: a launch that walks through `phases`, one per `poll`.
+    #[cfg(test)]
+    pub fn fake(phases: Vec<Phase>) -> Launch {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "launch::tests::fake_cargo_entry"]);
+        let mut l = Launch::start(cmd).unwrap();
+        l.script = Some(phases.into());
+        l
     }
 
     pub fn lines(&self) -> &VecDeque<String> {
@@ -155,7 +177,7 @@ impl Launch {
         }
     }
 
-    fn push_line(&mut self, line: String) {
+    pub(crate) fn push_line(&mut self, line: String) {
         if is_running_line(&line) {
             self.ran = true;
             self.phase = Phase::Running;

@@ -1,5 +1,6 @@
 //! The "MelonEngine Projects" window: winit + wgpu surface + the editor's egui host.
 
+mod build_view;
 mod list_view;
 mod new_dialog;
 mod state;
@@ -31,8 +32,13 @@ struct App {
     state: ManagerState,
     window: Option<Arc<Window>>,
     gfx: Option<Gfx>,
+    /// Whether the window is shown (the manager hides while an editor runs).
+    visible: bool,
     exit_code: u8,
 }
+
+/// How often a launch is polled while the window is hidden or building.
+const POLL: Duration = Duration::from_millis(100);
 
 pub fn run(projects_file: std::path::PathBuf, engine_root: std::path::PathBuf) -> u8 {
     let event_loop = match EventLoop::new() {
@@ -47,9 +53,13 @@ pub fn run(projects_file: std::path::PathBuf, engine_root: std::path::PathBuf) -
         state: ManagerState::new(projects_file, engine_root),
         window: None,
         gfx: None,
+        visible: true,
         exit_code: 0,
     };
-    if let Err(e) = event_loop.run_app(&mut app) {
+    let ran = event_loop.run_app(&mut app);
+    // No build or game outlives its manager.
+    app.state.shutdown();
+    if let Err(e) = ran {
         eprintln!("The window system stopped: {e}");
         return 1;
     }
@@ -111,7 +121,30 @@ impl Gfx {
 
 impl App {
     /// One frame. Returns how long egui can wait before it wants another.
+    /// Polls the launch, then hides or shows the window to match the state.
+    fn pump(&mut self, event_loop: &ActiveEventLoop) {
+        self.state.tick();
+        let Some(window) = &self.window else {
+            return;
+        };
+        let want = !self.state.hidden;
+        if want != self.visible {
+            self.visible = want;
+            window.set_visible(want);
+            if want {
+                window.focus_window();
+                window.request_redraw();
+            }
+        }
+        if self.state.launch.is_some() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL));
+        }
+    }
+
     fn draw(&mut self) -> Option<Duration> {
+        if self.state.hidden {
+            return None;
+        }
         let (window, gfx) = (self.window.as_ref()?, self.gfx.as_mut()?);
         let frame = match gfx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
@@ -174,7 +207,12 @@ impl App {
         gfx.queue.submit([encoder.finish()]);
         window.pre_present_notify();
         frame.present();
-        Some(repaint_after)
+        // A launch is polled while it builds, even if egui has nothing to animate.
+        Some(if self.state.launch.is_some() {
+            repaint_after.min(POLL)
+        } else {
+            repaint_after
+        })
     }
 }
 
@@ -234,8 +272,10 @@ impl ApplicationHandler for App {
         self.window = Some(window);
     }
 
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.pump(event_loop);
         if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && !self.state.hidden
             && let Some(w) = &self.window
         {
             w.request_redraw();
@@ -248,6 +288,7 @@ impl ApplicationHandler for App {
         };
         match &event {
             WindowEvent::CloseRequested => {
+                self.state.shutdown();
                 event_loop.exit();
                 return;
             }
@@ -267,6 +308,8 @@ impl ApplicationHandler for App {
             _ => {}
         }
         gfx.overlay.on_window_event(&window, &event);
-        window.request_redraw();
+        if !self.state.hidden {
+            window.request_redraw();
+        }
     }
 }

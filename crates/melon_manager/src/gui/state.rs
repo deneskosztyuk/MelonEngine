@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use melon_core::project::ProjectFile;
 
+use super::build_view::{BuildView, Transition};
 use super::new_dialog::{NewDialog, default_parent};
+use crate::launch::{Launch, Phase, Target};
 use crate::store::{ProjectList, Row, Sort, read_row, visible};
 use crate::template::{NewProject, create_project};
 
@@ -13,6 +15,20 @@ const PAGE: usize = 10;
 
 pub enum View {
     List,
+    /// The live build of `ManagerState::launch`.
+    Build,
+    /// The log of a finished `ManagerState::launch`.
+    Failure,
+}
+
+/// Starts cargo for a project folder, its crate name and what to run.
+pub type SpawnFn = fn(&Path, &str, Target) -> Result<Launch, String>;
+
+fn real_spawn(path: &Path, crate_name: &str, target: Target) -> Result<Launch, String> {
+    let cargo = melon_core::package::find_cargo()
+        .map_err(|e| format!("Cannot start cargo: {e:#}. Is Rust installed?"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot start cargo: {e}"))?;
+    Launch::spawn(path, crate_name, target, &cargo, &exe)
 }
 
 /// What a folder picker running on its own thread is for.
@@ -36,6 +52,13 @@ pub enum Action {
     CancelDialog,
     Select(PathBuf),
     Open,
+    Run,
+    /// Stops the build or the running game.
+    Cancel,
+    Retry,
+    Back,
+    ShowLog,
+    Reopen,
     OpenFolder,
     Remove,
     ToggleFavourite,
@@ -58,6 +81,13 @@ pub struct ManagerState {
     /// Set when a key moved the selection; the view scrolls to it and clears it.
     pub reveal_selected: bool,
     pub dialog: Option<NewDialog>,
+    /// The editor or player being built or run; one at a time.
+    pub launch: Option<BuildView>,
+    /// An editor that closed with an error (code), shown as a banner on the list.
+    pub crash: Option<(BuildView, i32)>,
+    /// The window waits on the editor: `gui` hides it.
+    pub hidden: bool,
+    pub(crate) spawn: SpawnFn,
     pick: Option<Pick>,
     pub engine_root: PathBuf,
     projects_file: PathBuf,
@@ -77,6 +107,10 @@ impl ManagerState {
             typing: false,
             reveal_selected: false,
             dialog: None,
+            launch: None,
+            crash: None,
+            hidden: false,
+            spawn: real_spawn,
             pick: None,
             engine_root,
             projects_file,
@@ -254,6 +288,7 @@ impl ManagerState {
             git: true,
         };
         let (name, parent) = (d.name.clone(), d.parent.clone());
+        let open = d.open_when_created;
         let made = match create_project(&req, &self.engine_root) {
             Ok(m) => m,
             Err(e) => {
@@ -276,6 +311,111 @@ impl ManagerState {
                 Some(w) => format!("Created {name}. {w}"),
                 None => format!("Created {name}"),
             });
+        }
+        if open {
+            self.start(Target::Editor);
+        }
+    }
+
+    /// True while a launch is building or running.
+    pub fn busy(&self) -> bool {
+        self.launch.as_ref().is_some_and(|b| !b.is_finished())
+    }
+
+    /// The project folder whose editor or player is running (its row says so).
+    pub fn running_path(&self) -> Option<&Path> {
+        self.launch
+            .as_ref()
+            .filter(|b| !b.is_finished())
+            .map(|b| b.path.as_path())
+    }
+
+    /// Opens the selected project; the status line says why not.
+    fn start(&mut self, target: Target) {
+        if self.busy() {
+            return;
+        }
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        if row.missing {
+            self.status = Some("Folder not found".into());
+            return;
+        }
+        let (path, name) = (row.entry.path.clone(), row.name.clone());
+        match ProjectFile::load(&path) {
+            Ok(f) => self.spawn_launch(path, name, f.crate_name, target),
+            Err(e) => self.status = Some(e.to_string()),
+        }
+    }
+
+    fn spawn_launch(&mut self, path: PathBuf, name: String, crate_name: String, target: Target) {
+        match (self.spawn)(&path, &crate_name, target) {
+            Ok(launch) => {
+                self.crash = None;
+                self.selected = Some(path.clone());
+                self.launch = Some(BuildView::new(launch, target, name, path, crate_name));
+                self.view = View::Build;
+            }
+            Err(e) => self.status = Some(e),
+        }
+    }
+
+    /// Starts the same launch again (Retry, Reopen).
+    fn relaunch(&mut self, b: BuildView) {
+        self.spawn_launch(b.path, b.name, b.crate_name, b.target);
+    }
+
+    /// Polls the launch and moves the view and window; call every frame.
+    pub fn tick(&mut self) {
+        if matches!(self.view, View::Failure) {
+            return;
+        }
+        let Some(b) = self.launch.as_mut() else {
+            return;
+        };
+        let transition = b.next();
+        if matches!(transition, Transition::HideWindow) {
+            self.hidden = true;
+            return;
+        }
+        if matches!(transition, Transition::Stay) {
+            // A running game keeps the manager on the list, under its strip.
+            if b.target == Target::Player && b.phase == Phase::Running {
+                self.view = View::List;
+            }
+            return;
+        }
+        self.hidden = false;
+        let b = self.launch.take().expect("checked above");
+        match transition {
+            Transition::ShowList(status) => {
+                self.view = View::List;
+                if matches!(b.phase, Phase::Exited { .. }) {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    self.list.touch(&b.path, now);
+                    self.changed();
+                }
+                self.status = status.or(self.status.take());
+            }
+            Transition::ShowCrash { code } => {
+                self.view = View::List;
+                self.crash = Some((b, code));
+            }
+            _ => {
+                self.view = View::Failure;
+                self.status = Some("Build failed".into());
+                self.launch = Some(b);
+            }
+        }
+    }
+
+    /// Cancels a running launch (the window is closing).
+    pub fn shutdown(&mut self) {
+        if let Some(b) = &mut self.launch {
+            b.launch.cancel();
         }
     }
 
@@ -304,11 +444,33 @@ impl ManagerState {
             Action::Create => self.create(),
             Action::CancelDialog => self.dialog = None,
             Action::Select(path) => self.selected = Some(path),
-            Action::Open => {
-                if self.selected_row().is_some_and(|r| r.missing) {
-                    self.status = Some("Folder not found".into());
+            Action::Open => self.start(Target::Editor),
+            Action::Run => self.start(Target::Player),
+            Action::Cancel => {
+                if let Some(b) = &mut self.launch {
+                    b.launch.cancel();
                 }
-                // A present project opens through the build view (not built yet).
+            }
+            Action::Retry => {
+                if let Some(b) = self.launch.take() {
+                    self.view = View::List;
+                    self.relaunch(b);
+                }
+            }
+            Action::Back => {
+                self.launch = None;
+                self.view = View::List;
+            }
+            Action::ShowLog => {
+                if let Some((b, _)) = self.crash.take() {
+                    self.launch = Some(b);
+                    self.view = View::Failure;
+                }
+            }
+            Action::Reopen => {
+                if let Some((b, _)) = self.crash.take() {
+                    self.relaunch(b);
+                }
             }
             Action::OpenFolder => {
                 let Some(row) = self.selected_row() else {
@@ -356,6 +518,9 @@ impl ManagerState {
     fn key(&mut self, key: egui::Key, mods: egui::Modifiers) {
         use egui::Key::*;
         let ctrl = mods.command;
+        if !matches!(self.view, View::List) {
+            return;
+        }
         if self.dialog.is_some() {
             match key {
                 Escape => self.dialog = None,
@@ -368,7 +533,8 @@ impl ManagerState {
             N if ctrl => self.apply(Action::NewProject),
             I if ctrl => self.apply(Action::Import),
             F if ctrl => self.focus_filter = true,
-            Enter if !ctrl => self.apply(Action::Open),
+            Enter if ctrl => self.apply(Action::Run),
+            Enter => self.apply(Action::Open),
             Delete if !self.typing => self.apply(Action::Remove),
             D if ctrl => self.apply(Action::ToggleFavourite),
             Escape => self.filter.clear(),
@@ -724,6 +890,138 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .starts_with("That folder has no")
+        );
+    }
+
+    /// Opens Alpha with a launch that walks through `phases`.
+    fn launched(tag: &str, target: Target, phases: Vec<Phase>) -> (ManagerState, PathBuf) {
+        let (mut s, file) = state(tag, &["Alpha"]);
+        let alpha = path_of(&s, "Alpha");
+        s.selected = Some(alpha.clone());
+        s.launch = Some(BuildView::new(
+            Launch::fake(phases),
+            target,
+            "Alpha".into(),
+            alpha,
+            "x".into(),
+        ));
+        s.view = View::Build;
+        (s, file)
+    }
+
+    #[test]
+    fn clean_exit_returns_to_list_and_touches() {
+        let (mut s, file) = launched(
+            "clean",
+            Target::Editor,
+            vec![Phase::Running, Phase::Exited { code: 0, ran: true }],
+        );
+        s.tick();
+        assert!(s.hidden);
+        s.tick();
+        assert!(!s.hidden && s.launch.is_none());
+        assert!(matches!(s.view, View::List));
+        assert!(s.rows[0].entry.last_opened.is_some());
+        assert!(ProjectList::load(&file).0.entries[0].last_opened.is_some());
+    }
+
+    #[test]
+    fn crash_shows_banner_and_reopen_starts_again() {
+        let (mut s, _) = launched(
+            "crash",
+            Target::Editor,
+            vec![Phase::Exited { code: 3, ran: true }],
+        );
+        s.tick();
+        assert!(matches!(s.view, View::List));
+        assert_eq!(s.crash.as_ref().map(|c| c.1), Some(3));
+        s.spawn = |_, _, _| Ok(Launch::fake(vec![]));
+        s.apply(Action::Reopen);
+        assert!(s.crash.is_none() && s.busy());
+        assert!(matches!(s.view, View::Build));
+    }
+
+    #[test]
+    fn failure_view_keeps_the_launch_until_back() {
+        let (mut s, _) = launched(
+            "failure",
+            Target::Editor,
+            vec![Phase::Exited {
+                code: 101,
+                ran: false,
+            }],
+        );
+        s.tick();
+        s.tick();
+        assert!(matches!(s.view, View::Failure) && s.launch.is_some());
+        s.apply(Action::Back);
+        assert!(matches!(s.view, View::List) && s.launch.is_none());
+    }
+
+    #[test]
+    fn cancel_returns_to_list_with_status() {
+        let (mut s, _) = launched("cancel", Target::Editor, vec![]);
+        s.apply(Action::Cancel);
+        s.tick();
+        assert!(s.launch.is_none() && matches!(s.view, View::List));
+        assert_eq!(s.status.as_deref(), Some("Open cancelled"));
+    }
+
+    #[test]
+    fn player_running_keeps_list_visible_and_row_running() {
+        let (mut s, _) = launched("player", Target::Player, vec![Phase::Running]);
+        s.tick();
+        assert!(!s.hidden && matches!(s.view, View::List));
+        assert_eq!(s.running_path(), Some(path_of(&s, "Alpha").as_path()));
+        assert!(s.busy());
+        // Only one launch at a time.
+        s.apply(Action::Run);
+        assert!(s.launch.as_ref().unwrap().target == Target::Player);
+    }
+
+    #[test]
+    fn open_when_created_starts_a_launch() {
+        let (mut s, parent, _) = fresh("open_created");
+        s.spawn = |_, crate_name, target| {
+            assert_eq!((crate_name, target), ("hello", Target::Editor));
+            Ok(Launch::fake(vec![]))
+        };
+        s.apply(Action::NewProject);
+        let d = s.dialog.as_mut().unwrap();
+        assert!(d.open_when_created);
+        d.parent = parent;
+        d.name = "Hello".into();
+        s.apply(Action::Create);
+        assert!(matches!(s.view, View::Build));
+        assert_eq!(s.launch.as_ref().unwrap().name, "Hello");
+    }
+
+    #[test]
+    fn create_without_open_stays_on_list() {
+        let (mut s, parent, _) = fresh("no_open");
+        s.spawn = |_, _, _| panic!("must not start");
+        s.apply(Action::NewProject);
+        let d = s.dialog.as_mut().unwrap();
+        d.parent = parent;
+        d.name = "Hello".into();
+        d.open_when_created = false;
+        s.apply(Action::Create);
+        assert!(s.launch.is_none());
+    }
+
+    #[test]
+    fn spawn_error_reaches_status() {
+        let (mut s, _) = state("spawn_err", &["Alpha"]);
+        let alpha = path_of(&s, "Alpha");
+        s.apply(Action::Select(alpha));
+        s.spawn = |_, _, _| Err("Cannot start cargo: nope. Is Rust installed?".into());
+        s.apply(Action::Open);
+        assert!(s.launch.is_none());
+        assert!(
+            s.status
+                .as_deref()
+                .unwrap()
+                .starts_with("Cannot start cargo")
         );
     }
 
