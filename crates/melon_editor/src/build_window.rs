@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use bevy_ecs::world::World;
 use melon_core::PlayerSettings;
 use melon_core::package::{PackageReport, build_player, package_game};
+use melon_core::project::{ProjectError, ProjectFile};
 
 use crate::StatusKind;
 
@@ -140,6 +141,7 @@ impl BuildWindow {
         &mut self,
         run_after: bool,
         project_root: &Path,
+        player_crate: String,
         output: &str,
         settings: PlayerSettings,
     ) {
@@ -150,6 +152,7 @@ impl BuildWindow {
             let mut compiled = 0u32;
             let exe = build_player(
                 &root,
+                &player_crate,
                 &mut |line| {
                     if line.trim_start().starts_with("Compiling") {
                         compiled += 1;
@@ -223,6 +226,7 @@ impl BuildWindow {
         if !self.open {
             return finished;
         }
+        let project = ProjectFile::load(project_root);
         let settings = world
             .get_resource::<PlayerSettings>()
             .cloned()
@@ -236,6 +240,16 @@ impl BuildWindow {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                if let Err(error) = &project {
+                    ui.label(match error {
+                        ProjectError::Missing => format!(
+                            "Building needs melon.project.ron in {}.",
+                            project_root.display()
+                        ),
+                        other => other.to_string(),
+                    });
+                    return;
+                }
                 ui.label(format!(
                     "Game: {} {} (Project Settings > Player)",
                     settings.game_name, settings.version
@@ -303,13 +317,21 @@ impl BuildWindow {
         {
             status = Some((StatusKind::Error, format!("Cannot start the game: {error}")));
         }
-        if let Some(run_after) = request {
+        if let Some(run_after) = request
+            && let Ok(project) = &project
+        {
             if let Err(message) = settings.validate() {
                 status = Some((StatusKind::Warning, format!("Player settings: {message}")));
             } else {
                 let output = self.output.clone();
                 write_output(project_root, &output);
-                self.start_build(run_after, project_root, &output, settings);
+                self.start_build(
+                    run_after,
+                    project_root,
+                    project.player_crate(),
+                    &output,
+                    settings,
+                );
                 status = Some((StatusKind::Success, "Build started".into()));
             }
         }

@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -184,6 +184,19 @@ pub fn find_cargo() -> Result<PathBuf> {
     find_cargo_with(std::env::var_os("CARGO").map(PathBuf::from), home, on_path)
 }
 
+/// Kill `child` and wait for it. On Windows the whole tree goes first: cargo
+/// starts rustc and linkers.
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Run `cmd`, sending its stderr to `log` line by line. Setting `cancel`
 /// kills the child and returns an error.
 pub fn run_logged(mut cmd: Command, log: &mut dyn FnMut(&str), cancel: &AtomicBool) -> Result<()> {
@@ -208,15 +221,7 @@ pub fn run_logged(mut cmd: Command, log: &mut dyn FnMut(&str), cancel: &AtomicBo
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if cancel.load(Ordering::Relaxed) {
-            // cargo starts rustc and linkers: end the whole tree on Windows.
-            #[cfg(windows)]
-            let _ = Command::new("taskkill")
-                .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(&mut child);
             bail!("cancelled");
         }
     }
@@ -230,31 +235,38 @@ pub fn run_logged(mut cmd: Command, log: &mut dyn FnMut(&str), cancel: &AtomicBo
     Ok(())
 }
 
-/// Build the player (release, no editor, static C runtime) in
-/// `<workspace>/target/package` and return its path. `log` gets cargo's
-/// output line by line; `cancel` stops the build. The separate target folder
-/// keeps the flags change from rebuilding the normal release build.
-pub fn build_player(
-    workspace: &Path,
-    log: &mut dyn FnMut(&str),
-    cancel: &AtomicBool,
-) -> Result<PathBuf> {
-    let target = workspace.join("target").join("package");
+/// The cargo command that builds `player_crate` (release, no editor, static C
+/// runtime) in `<workspace>/target/package`.
+fn player_command(workspace: &Path, player_crate: &str) -> Result<Command> {
     let mut cmd = Command::new(find_cargo()?);
     cmd.args([
         "build",
         "-p",
-        "melon_host",
+        player_crate,
         "--release",
         "--no-default-features",
     ])
     .arg("--target-dir")
-    .arg(&target)
+    .arg(workspace.join("target").join("package"))
     .current_dir(workspace)
     .env("RUSTFLAGS", "-C target-feature=+crt-static");
-    run_logged(cmd, log, cancel).context("cargo build of the player")?;
-    let name = format!("melon_host{}", std::env::consts::EXE_SUFFIX);
-    Ok(target.join("release").join(name))
+    Ok(cmd)
+}
+
+/// Build `player_crate` in `<workspace>/target/package` and return its path.
+/// `log` gets cargo's output line by line; `cancel` stops the build. The
+/// separate target folder keeps the flags change from rebuilding the normal
+/// release build.
+pub fn build_player(
+    workspace: &Path,
+    player_crate: &str,
+    log: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<PathBuf> {
+    run_logged(player_command(workspace, player_crate)?, log, cancel)
+        .context("cargo build of the player")?;
+    let name = format!("{player_crate}{}", std::env::consts::EXE_SUFFIX);
+    Ok(workspace.join("target/package/release").join(name))
 }
 
 #[cfg(test)]
@@ -515,5 +527,14 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(lines, ["hello"]);
+    }
+
+    #[test]
+    fn build_player_names_the_crate() {
+        let cmd = player_command(Path::new("w"), "sky_jam_player").unwrap();
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        for want in ["-p", "sky_jam_player", "--release", "--no-default-features"] {
+            assert!(args.iter().any(|a| a == want), "{want} in {args:?}");
+        }
     }
 }

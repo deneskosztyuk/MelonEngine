@@ -17,23 +17,25 @@ in verbatim.
 | `crates/melon_physics` | rapier3d wrapper (`PhysicsWorld` resource): component sync (`sync.rs`), scene queries (`queries.rs`), character controller, mesh collider triangles. See "Physics" below. |
 | `crates/melon_audio` | kira playback: `Director` (decisions, tested with a mock `Backend`), `KiraBackend` (device, bus tracks), `spatial` (attenuation, pan), `AudioEngine` (host calls `update` once per frame). The game-facing types are in `melon_core::audio`. |
 | `crates/melon_editor` | egui editor (ADR-0001): dock layout (`layout.rs`, `EditorTab`), theme tokens (`theme.rs`), console (`console.rs`, fed by `tracing`), content browser (`content.rs` state and logic, `content_view.rs` drawing), Content Drawer (`drawer.rs`), asset `.meta` files (`asset_db.rs`), file operations (`asset_ops.rs`), viewport logic (`viewport.rs`), gizmo math (`gizmo.rs`), play/pause/stop (`play.rs`), scene wrappers that add physics (`scene.rs`; the scene code itself is `melon_core::scene`), undo history (`history.rs`), the `.env` Inspector card (`environment_card.rs`), Project Settings window (`project_settings.rs`, with `quality_settings.rs`, `audio_settings.rs`, `player_settings.rs`), File > Build (`build_window.rs`). |
-| `crates/melon_game` | Game logic as an `rlib` + `dylib`, hot-reloaded in dev builds. |
-| `crates/melon_host` | Binaries. `melon_host`: winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). `melon_package`: `just package`. No render pass code. |
+| `crates/melon_test_game` | The in-engine test game: `GamePlugin` as an `rlib` + `dylib`, hot-reloaded in dev builds. |
+| `crates/melon_test_editor` | Editor exe for the test game (`main.rs` picks `GameSource`: hot-reload dll or static plugin), embeds the icon (`build.rs`, `icon.rc`). Its empty `lib.rs` makes `just game` build the game dylib. The shape copied into generated projects' `<crate>_editor`. |
+| `crates/melon_manager` | Project Manager (`melon_manager`): the "MelonEngine Projects" window and the CLI (`cli.rs`). `store.rs` (`projects.ron`, rows), `validate.rs`, `template.rs` (new project), `launch.rs` (cargo child with log), `gui/` (`state.rs` = every list action, UI-free and tested; `list_view.rs` draws; `new_dialog.rs` = New project dialog; `mod.rs` = winit + wgpu surface + `EditorOverlay::run_ui`). Embeds the icon (`build.rs`, `icon.rc`). |
+| `crates/melon_host` | Library (`editor_main`, `run_player`, `GameSource`): winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). No render pass code. |
+| `assets` | Only what the engine itself needs: `branding/`, `shaders/`, `models/cube.glb` and `models/review/`. The Sich demo (scenes, environments, models, `config/`) lives in its own project repo, `../sich` (made with `melon_manager new`). |
 | `assets/models` | glTF models. `cube.glb` loads at startup. `review/` holds the snapshot scene's material test models (`grey_cube`, `material_spheres`, `normal_panel`, `emissive_cube`, `red_panel`, `green_panel`), written by `cargo run -p melon_render --example gen_review_assets` from the repo root; commit them when regenerated. |
 | `assets/shaders` | WGSL shaders, compiled in with `wgpu::include_wgsl!` (no runtime reload). Shared pieces are prepended with `concat!(include_str!(..))` (WGSL has no include): `mesh.wgsl` = `gi_common` + `ddgi_common` + `gi_ddgi` + `gi_ssgi` + `mesh`; `ddgi_update.wgsl` = `gi_common` + `ddgi_common` + it; `ssgi.wgsl` = `gi_common` + it. `clouds.wgsl` (own pipeline, the march) and `clouds_noise.wgsl` (compute, run once by `Clouds::build_noise`); `sky.wgsl` reads the cloud target (group 1). |
 
 Dependency direction: `core` <- `render`, `physics`, `audio`; `render`, `physics` <- `editor`; `editor`, `audio` <- `host`.
-`melon_game` depends only on `melon_core`. Keep it that way.
+`melon_test_game` depends only on `melon_core`. Keep it that way.
 
 ## Commands
 
 ```powershell
 just gate        # fmt-check + clippy -D warnings + check, also of the player build. Run before every commit.
 just test        # gate, then cargo test --workspace
-just dev-run     # debug build with melon_game live reload
-just game        # rebuild only melon_game; a running dev-run reloads it
+just dev-run     # debug build with melon_test_game live reload
+just game        # rebuild only melon_test_game; a running dev-run reloads it
 just fast-run    # release run, no gate, no hot reload
-just package <out>  # build the player, write <out>/<GameName>/ (exe + game.pak)
 just snapshot    # render the review scene offscreen to target/review/snapshot.png
 ```
 
@@ -53,7 +55,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   `Cargo.toml`, then reference them with `.workspace = true`.
 - Every crate uses `[lints] workspace = true`. Clippy warnings fail the gate.
 - `unsafe_code` is denied. Two exceptions, each with `#[allow(unsafe_code)]`:
-  `#[unsafe(no_mangle)]` on the plugin entry points in `melon_game`, and the
+  `#[unsafe(no_mangle)]` on the plugin entry points in `melon_test_game`, and the
   host's `game_loader` module (loading the game dylib), with a safety comment
   on each `unsafe` block.
 - Tests live in `#[cfg(test)] mod tests` at the bottom of each file. ECS
@@ -64,12 +66,12 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
 
 ## Gotchas
 
-- **Game plugin.** `melon_game::GamePlugin::build` registers the game's
+- **Game plugin.** `melon_test_game::GamePlugin::build` registers the game's
   systems and resources; the host never names a game function. Dev builds
-  (`hot-reload` feature) load `melon_game.dll` from beside the host exe,
+  (`hot-reload` feature) load `melon_test_game.dll` from beside the host exe,
   check `melon_game_abi()` against `melon_core::abi_fingerprint()` and call
-  `melon_game_build`; `just game` rebuilds it (`cargo build -p melon_host --lib`;
-  `cargo build -p melon_game` alone resolves other features and fails the
+  `melon_game_build`; `just game` rebuilds it (`cargo build -p melon_test_editor --lib`;
+  `cargo build -p melon_test_game` alone resolves other features and fails the
   check) and the running host reloads the whole plugin (old libraries stay
   loaded). The dylib needs Rust's `std` dll, so start dev builds through
   cargo (`cargo run` puts it on `PATH`). Game state lives in
@@ -81,7 +83,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   idempotent: only `add_systems`, `init_resource`, `insert_resource`.
   Spawning entities, observers or component hooks from `build` repeats on
   every reload (a second hook registration panics). `cargo test` / `just test`
-  while a dev-run is open rewrites `target/debug/melon_game.dll` with other
+  while a dev-run is open rewrites `target/debug/melon_test_game.dll` with other
   features; the running host refuses that reload (fingerprint error). Run
   `just game` again. Plugin systems of a stage run after the engine's of
   that stage (see Physics for the fixed-step stages). Release builds call
@@ -290,11 +292,25 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   fills a `ViewportInput` and shows the `ViewportTarget` image; the scene
   always renders into `ViewportTarget` (HDR at `RenderQuality::msaa` samples, then tonemap). egui must
   sample it through `ViewportTarget::ui_view()` (non-sRGB), or it darkens.
+- **Close Project (`return_path.rs`).** File > Close Project (Ctrl+Shift+W,
+  not while typing; enabled in every state) stops Play, asks "Close
+  project?" (`confirm_close`), then `PendingOperation::Exit` makes
+  `run_pending_operation` save the layout and return `true`. Every editor
+  exit (that, Exit, window X) ends in the host's `return_to_manager`, once,
+  after the event loop: `return_action(MELON_MANAGER_EXE, config_dir()/
+  manager_path.txt)` = `Exit` (env set: the manager waits and reappears),
+  `Spawn(exe)` (editor started by hand: detached, never waited on, cwd = the
+  exe's folder) or a warning (no env, file missing / blank / exe missing).
+  Player builds have none of it.
 - **Edit mode.** The engine starts in `SimulationState::Editing`: no fixed
   steps, no game systems. Play / Pause / Stop live in `melon_editor::play`
-  (F5 / F6 / Shift+F5). Game systems in `Update` need
-  `.run_if(Playing)`. `melon_host --play` starts playing. The editor camera owns
+  (F5 / F6 / Shift+F5).
+  Game systems in `Update` need
+  `.run_if(Playing)`. `melon_test_editor --play` starts playing. The editor camera owns
   `Camera`; there is no fly-camera system.
+  At start the editor opens the project's last scene (`.melon/last_scene.txt`,
+  project-relative path, rewritten whenever the open scene changes), else
+  `PlayerSettings::startup_scene`, else the default scene (Ctrl+S is Save As).
 - **Interpolation.** Add `PreviousTransform` to entities moved in
   `FixedUpdate` so they render smoothly. Dynamic physics bodies get it
   automatically. Do not add it to entities moved in `Update`.
@@ -315,7 +331,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   Editor code calls `History::delete` instead (it marks the subtree and
   records the undo step); `mark_for_delete` stays for game and engine code.
 - **Physics (`melon_physics`).** Game data is in `melon_core::physics`
-  (usable from `melon_game`): `RigidBody` (kind, mass, damping, gravity
+  (usable from `melon_test_game`): `RigidBody` (kind, mass, damping, gravity
   scale, per-axis rotation lock, ccd), `Collider` (`shape`: `Box {
   half_extents }` / `Sphere { radius }` / `Capsule { half_height, radius }` /
   `Mesh`; friction, restitution, `sensor`, `membership` / `filter` bit
@@ -353,7 +369,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   Stages: each fixed step runs `FixedUpdate` (game systems, previous
   transforms), then `PhysicsStep` (sync, velocity writes, requests,
   characters, rapier step, write back), then `FixedPostUpdate` (read events,
-  poses, `grounded`). A `melon_game` system in `FixedUpdate` therefore runs
+  poses, `grounded`). A `melon_test_game` system in `FixedUpdate` therefore runs
   before the step of the same fixed step: that is where to call
   `CharacterController::move_by`, write `Velocity` or queue
   `PhysicsRequests`. Plugin systems cannot be ordered against engine
@@ -570,8 +586,11 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   with the `KeepOnSceneLoad` marker (and their children) survive a request
   (Unity's DontDestroyOnLoad; not saved in scenes); the editor's Play / Stop
   rebuilds do not keep them. The system runs `.before(update_actions_system)`.
-- **Player mode.** `cargo run -p melon_host --no-default-features` is the
-  player: no editor, game plugin linked statically (`core.add_plugin`),
+- **Player mode.** The player is `melon_host::run_player(&GamePlugin)`, called
+  by a project's `<crate>_player` binary (`just play` in a project). The engine
+  repo has no player binary; `cargo check -p melon_host --no-default-features`
+  checks the player build. It has no editor, the game plugin is linked
+  statically (`core.add_plugin`),
   `Playing` from frame 1, `GameInputGate` open, Esc is the game's, the
   cursor follows the `Cursor` resource (default free and visible; a game
   sets `*cursor = Cursor::locked()` for mouse look; the player applies it when
@@ -585,10 +604,13 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   applies the game's `Cursor` only while the game has input, and its own free
   cursor after Esc / Stop). A missing or broken startup scene logs an error
   and the game runs an empty world (exit 0). The project root is the executable's folder when
-  `game.pak` lies beside it, else the source tree. Features of `melon_host`:
+  `game.pak` lies beside it, else the current directory. Editor binaries take
+  `--project <dir>` (default: the current directory; `--play` starts playing,
+  `--package <out> [--no-build]` packages, see Packaging). Features of `melon_host`:
   `editor` (links `melon_editor`), `hot-reload` (implies `editor`); the
-  editor builds need `--no-default-features --features editor` (the
-  `just run` / `ship` recipes do). Keep shared host code (`map_key`,
+  editor with the game linked statically (no hot reload) is
+  `melon_test_editor --no-default-features --features editor` (the
+  `just run` / `fast-run` recipes; not the player). Keep shared host code (`map_key`,
   `record_button`, `pacing`) free of editor types.
 - **Asset pack (`game.pak`, `melon_core::pack`).** Little endian: 32-byte
   header (`MELONPAK`, version u32 = 1, count u32, index offset u64, index
@@ -605,12 +627,15 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   resolved against the model's pack path). Settings loaders
   (`ron_file::load`) read `config/*.ron` from the installed pack
   (`pack::install`) without a disk fallback.
-- **Packaging.** `just package <out>` (binary `melon_package`) and the
-  editor's File > Build run the same steps: `build_player` builds the
-  player with `cargo build -p melon_host --release --no-default-features
-  --target-dir target/package` and `RUSTFLAGS=-C target-feature=+crt-static`,
-  then `package_game` writes `<out>/<GameName>/<GameName>.exe` and
-  `game.pak`. The separate target dir keeps the changed flags from
+- **Packaging.** A project's editor binary with `--package <out> [--no-build]`
+  (`melon_host::package_cli`) and the editor's File > Build run the same
+  steps: `build_player` builds the project's player crate (`<crate>_player`,
+  from `melon.project.ron`) with `cargo build -p <player_crate> --release
+  --no-default-features --target-dir target/package` and `RUSTFLAGS=-C target-feature=+crt-static`,
+  then `package_game` writes `<out>/<GameName>/<GameName>.exe` (the built
+  `<player_crate>.exe`, renamed) and `game.pak`. Without `melon.project.ron`
+  File > Build shows "Building needs melon.project.ron in <root>." (the engine
+  repo has none). The separate target dir keeps the changed flags from
   rebuilding the normal release. Nothing else ships: the static C runtime
   needs no VC++ redistributable, and the player asks wgpu for the DX12
   **FXC** shader compiler (`Renderer::new_with_dx12_compiler`; FXC is part of
@@ -623,14 +648,48 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   by a previous build). `build_player` finds cargo via `$CARGO`, PATH, then
   `~/.cargo/bin`; File > Build can cancel (kills cargo and its children),
   remembers the output folder in `.melon/build_output.txt` and offers Open
-  Folder / Run. cargo also builds the `melon_game` dylib in that build (it
+  Folder / Run. cargo also builds the `melon_test_game` dylib in that build (it
   builds every crate type of a dependency); harmless, not shipped.
   `just test-fxc` runs the renderer GPU tests under FXC (all pass). First
   start of the player under FXC took about 2.5 s to "renderer ready"
   (about 1.0 s with DXC), then 60 frames in 0.5 s.
-  End-to-end check: `cargo test -p melon_host --test package_smoke --
-  --ignored` (builds the player, packages a temp project, runs it with
-  `--frames 30`).
+  End-to-end checks (ignored, need a GPU, minutes): `cargo test -p melon_manager
+  --test package_smoke -- --ignored` (generates a project, builds its player,
+  packages it, runs it with `--frames 30`) and `--test new_project_builds`
+  (generated project builds, hot-reload dylib builds, player runs, its gate
+  passes).
+- **Project Manager (`melon_manager`).** `just manager` (`cargo run -p melon_manager`)
+  opens the window; any subcommand (`list`, `new`, `import`, `remove`, `open`;
+  `--projects-file <file>` first) runs without one. List file: `projects.ron` in
+  `<config dir>/MelonEngine/` (`%APPDATA%`, else `$XDG_CONFIG_HOME`, else
+  `$HOME/.config`), saved atomically; every save error shows in the status bar.
+  At every start the exe writes its own path to `<config dir>/MelonEngine/manager_path.txt`
+  (the editor's return path, see Close Project). `Launch::spawn` sets
+  `MELON_MANAGER_EXE` for the cargo child; the editor then only exits on close and the
+  waiting manager reappears. Window: own wgpu
+  surface (FIFO, no `melon_render`), egui through `EditorOverlay::run_ui`, redraw
+  on events plus egui's repaint requests (`ControlFlow::Wait`; no frame pacing).
+  Builds it starts use cores - 2 cargo jobs (at least 1) unless `CARGO_BUILD_JOBS` is set.
+  Rows refresh on start and on window focus. All list logic is
+  `ManagerState::apply` (tests there); `list_view.rs` only draws and emits
+  `Action`s. Sizes `theme::sizes::MANAGER_*`. Manual check: `just manager` with
+  a `--projects-file` holding a real project, a favourite and a missing path:
+  favourite first, missing row greyed with "Folder not found" and Remove,
+  arrows / Home / End / PageUp / PageDown move the selection, Ctrl+F focuses the
+  filter, Esc clears it, Ctrl+D toggles the star, Del removes (status "Removed
+  <name> from the list. Files were not deleted."), Open Folder opens Explorer.
+  The window has New project, Import, Locate, Open (editor, hot reload), Run Game
+  (player), a build view with Cancel and a crash banner; `cli.rs` does the same through
+  the same `create_project`, `ProjectList` and `Launch`. The GUI reloads `projects.ron`
+  before each save and on focus (`reload_list`), so CLI edits made meanwhile survive.
+- **Project layout and testing engine changes.** A project (made by `melon_manager new`)
+  has `melon.project.ron` (name, crate name), `crates/<crate>` (game plugin),
+  `<crate>_editor` and `<crate>_player` (binaries), `assets/`, `config/` and a justfile
+  (`dev-run`, `game`, `run`, `play`, `package <out>`, `gate`, `test`); its `Cargo.toml`
+  holds path dependencies on this checkout (`{{engine}}` at creation). To test an engine
+  change: `melon_manager new <name> --dir <parent>` then `melon_manager open <name>`,
+  or `just dev-run` in the project; engine edits rebuild through the path dependency.
+  The template is `crates/melon_manager/template/` (its `AGENTS.md` is the project's).
 - **Light direction sign.** `Light::direction` is the direction light travels
   (from the light into the scene). Shaders want the opposite; pass
   `Light::to_light()`.
@@ -1033,7 +1092,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   Medium -> Medium, High and Max -> High, old quality files load as the default
   (serde). `cloud_params` (steps / light steps / block): Low 18 / 3 / 8,
   Medium 32 / 3 / 4, High 48 / 4 / 4. Clouds pass cost at 2880x1659 on the dev
-  GPU (release, min of 3, sun / roof view of the Sich scene, slow clock state):
+  GPU (release, min of 3, sun / roof view of the Sich scene (`../sich/assets/scenes/sich_demo.ron`), slow clock state):
   Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms ; after polish pass 2 (min of 3, base in
   parentheses) sun / roof / wide: Low 0.26 (0.30) / 0.34 (0.40) / 0.50 (0.62), Medium
   0.44 (0.50) / 0.58 (0.68) / 0.73 (0.98), High 0.53 (0.62) / 0.69 (0.86) / 0.83 (1.37); caps Low 0.5, Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
@@ -1070,7 +1129,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   since a reset weighs `max(1 / n, HISTORY_BLEND = 0.15)` (a running mean, then
   an exponential one); its ray-start jitter (`pixel_jitter`, white hash +
   golden-ratio step per round) changes once per block^2 frames. Stability
-  (snapshot `--stability`, 1280x720 sky of the Sich scene, sRGB 0-255 over the
+  (snapshot `--stability`, 1280x720 sky of the Sich scene (`../sich/assets/scenes/sich_demo.ron`), sRGB 0-255 over the
   cloud pixels, still camera, after 8 rounds): mean 0.02-0.05, p99 1, max <= 19
   (before: mean 0.04-0.13, p99 1-2, max 31-37; the per-round jitter with a 0.3
   blend made every pixel step by up to 35 each round; a lower flat blend left
@@ -1125,7 +1184,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   through bloom);
   `--scene` renders a scene file through `Core::update` and `extract` (its
   `WorldEnvironment` included) from the given camera; quote a leading minus,
-  e.g. `--eye " -26,22,26"`;
+  e.g. `--eye " -26,22,26"`; the Sich demo scene is `--scene ../sich/assets/scenes/sich_demo.ron` (its own repo, with the models);
   `--quality` starts from that `RenderQuality` preset (default high), the
   other flags override it; `--ao-only` saves the SSAO term as a grey
   image; `--no-ao` turns `RenderQuality::ao` off; `--no-shadow` moves scene

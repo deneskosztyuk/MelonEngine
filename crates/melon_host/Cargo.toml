@@ -1,12 +1,11 @@
 [package]
 name = "melon_host"
-default-run = "melon_host"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [lib]
-path = "src/game_build.rs"
+path = "src/lib.rs"
 
 [dependencies]
 melon_core.workspace = true
@@ -14,7 +13,6 @@ melon_render.workspace = true
 melon_physics.workspace = true
 melon_audio.workspace = true
 melon_editor = { workspace = true, optional = true }
-melon_game.workspace = true
 winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
@@ -25,8 +23,9 @@ tracing-log.workspace = true
 egui = { workspace = true, optional = true }
 libloading = { workspace = true, optional = true }
 
-[build-dependencies]
-embed-resource.workspace = true
+# Only so cargo builds the melon_test_game dylib beside the test exe (game_loader tests).
+[dev-dependencies]
+melon_test_game.workspace = true
 
 [features]
 # `--no-default-features` is the player: no editor linked, game plugin linked statically.

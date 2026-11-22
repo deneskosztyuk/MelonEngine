@@ -1,0 +1,20 @@
+[package]
+name = "melon_test_editor"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+melon_host = { path = "../melon_host", default-features = false }
+melon_test_game.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[features]
+default = ["hot-reload"]
+editor = ["melon_host/editor"]
+hot-reload = ["melon_host/hot-reload"]
+
+[lints]
+workspace = true

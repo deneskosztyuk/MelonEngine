@@ -1,0 +1,14 @@
+[package]
+name = "{{crate}}_player"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+melon_host.workspace = true
+{{crate}}.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

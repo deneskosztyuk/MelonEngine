@@ -44,6 +44,7 @@ pub mod player_settings;
 pub mod project_settings;
 pub mod property;
 pub mod quality_settings;
+pub mod return_path;
 pub mod scene;
 pub mod spin_slider;
 pub mod theme;
@@ -147,6 +148,8 @@ pub struct Editor {
     confirm_open: Option<std::path::PathBuf>,
     /// File > New Scene is waiting for Save / Don't Save / Cancel.
     confirm_new: bool,
+    /// File > Close Project asked; waiting for the answer.
+    confirm_close: bool,
     /// The Content Browser tab was drawn last frame (it takes OS file drops).
     content_shown: bool,
     /// The Content Browser tab (not the drawer) was drawn last frame;
@@ -271,6 +274,7 @@ impl Default for Editor {
             delete_confirm: None,
             confirm_open: None,
             confirm_new: false,
+            confirm_close: false,
             content_shown: false,
             content_tab_shown: false,
             drawer: drawer::DrawerState::default(),
@@ -348,6 +352,46 @@ impl Editor {
     /// The host calls this after a successful save or load.
     pub fn set_current_scene(&mut self, path: std::path::PathBuf) {
         self.current_scene = Some(path);
+        self.remember_current_scene();
+    }
+
+    /// Write `.melon/last_scene.txt` so the next start reopens this scene.
+    fn remember_current_scene(&self) {
+        let Some(current) = &self.current_scene else {
+            return;
+        };
+        let Some(rel) = melon_core::assets::project_relative(&self.project_root, current)
+            .filter(|rel| is_asset_scene(std::path::Path::new(rel)))
+        else {
+            return;
+        };
+        let file = self.project_root.join(LAST_SCENE_FILE);
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, rel));
+        if let Err(error) = written {
+            tracing::warn!(?error, "could not remember the last scene");
+        }
+    }
+
+    /// Open the project's start scene (see [`startup_scene`]) like File >
+    /// Open. `false` = nothing opened (none chosen, or it failed to load);
+    /// the caller keeps its default scene.
+    pub fn open_startup_scene(&mut self, world: &mut World) -> bool {
+        let root = self.project_root.clone();
+        for path in [last_scene(&root), player_scene(&root)]
+            .into_iter()
+            .flatten()
+        {
+            self.pending_operation = Some(PendingOperation::Load(path.clone()));
+            self.run_pending_operation(world);
+            if self.current_scene.as_deref() == Some(path.as_path()) {
+                return true;
+            }
+            tracing::error!("could not open {}; using the default scene", path.display());
+        }
+        false
     }
 
     /// Mark the selected entity for deletion and clear the selection.
@@ -641,6 +685,7 @@ impl Editor {
                 Shortcut::ReleaseGame if dragging || self.was_dragged => {}
                 Shortcut::ReleaseGame => world.insert_resource(InputFocus::Editor),
                 Shortcut::Save => self.save(world),
+                Shortcut::CloseProject => self.request_close_project(world),
                 // With the Content Browser focused, Delete is its file delete.
                 Shortcut::Delete if self.content.has_focus() => {}
                 Shortcut::Delete => self.delete_selected(world),
@@ -709,6 +754,18 @@ impl Editor {
                     .clicked()
                 {
                     self.open_dialog(true);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        !self.confirm_close,
+                        egui::Button::new("Close Project").shortcut_text("Ctrl+Shift+W"),
+                    )
+                    .on_hover_text("Close the editor and return to the project list.")
+                    .clicked()
+                {
+                    self.request_close_project(world);
+                    ui.close();
                 }
                 if ui.button("Build…").clicked() {
                     self.build_window.open = true;
@@ -1179,6 +1236,24 @@ impl Editor {
         self.set_status("New scene".to_string());
     }
 
+    /// File > Close Project: stop Play, then ask before closing.
+    fn request_close_project(&mut self, world: &mut World) {
+        if sim_state(world) != SimulationState::Editing
+            && let Err(error) = play::stop(world)
+        {
+            self.set_status_error(format!("Could not stop playing: {error}"));
+            return;
+        }
+        self.confirm_close = true;
+    }
+
+    /// Act on the answer to "Close project?".
+    pub fn resolve_close(&mut self, confirmed: bool) {
+        if std::mem::take(&mut self.confirm_close) && confirmed {
+            self.pending_operation = Some(PendingOperation::Exit);
+        }
+    }
+
     /// Act on the answer to "New scene?": Save writes the current scene
     /// first; both Save and Don't Save then start the new scene.
     pub fn resolve_new(&mut self, world: &mut World, choice: OpenChoice) {
@@ -1465,6 +1540,7 @@ impl Editor {
             } else {
                 new.join(rest)
             });
+            self.remember_current_scene();
         }
     }
 
@@ -1519,6 +1595,32 @@ impl Editor {
         );
         if let Some(choice) = choice {
             self.resolve_open(world, choice);
+        }
+    }
+
+    /// Close Project / Cancel before File > Close Project.
+    fn close_project_dialog(&mut self, ui: &egui::Ui) {
+        if !self.confirm_close {
+            return;
+        }
+        let mut confirmed = None;
+        let modal = egui::Modal::new(egui::Id::new("close_project")).show(ui.ctx(), |ui| {
+            ui.heading("Close project?");
+            ui.label("Unsaved changes in the current scene are lost.");
+            ui.horizontal(|ui| {
+                if ui.button("Close Project").clicked() {
+                    confirmed = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    confirmed = Some(false);
+                }
+            });
+        });
+        if confirmed.is_none() && modal.should_close() {
+            confirmed = Some(false);
+        }
+        if let Some(confirmed) = confirmed {
+            self.resolve_close(confirmed);
         }
     }
 
@@ -1715,6 +1817,7 @@ impl Editor {
         self.delete_dialog(world, ui);
         self.open_scene_dialog(world, ui);
         self.new_scene_dialog(world, ui);
+        self.close_project_dialog(ui);
         self.take_dropped_files(ui);
         self.content_tab_shown = false;
 
@@ -3027,10 +3130,27 @@ impl EditorOverlay {
         editor: &mut Editor,
     ) {
         editor.viewport_texture = self.viewport_texture;
-        let raw_input = self.state.take_egui_input(window);
-        let full_output = self.ctx.run_ui(raw_input, |ui| {
+        self.run_ui(window, device, queue, encoder, |ui| {
             editor.build_ui(world, ui);
         });
+    }
+
+    /// `update` for any UI (the project manager's). Returns how long egui can
+    /// wait before it wants another frame.
+    pub fn run_ui(
+        &mut self,
+        window: &Window,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        build: impl FnMut(&mut egui::Ui),
+    ) -> std::time::Duration {
+        let raw_input = self.state.take_egui_input(window);
+        let full_output = self.ctx.run_ui(raw_input, build);
+        let repaint_after = full_output
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
 
         self.state
             .handle_platform_output(window, full_output.platform_output);
@@ -3057,6 +3177,7 @@ impl EditorOverlay {
             &self.paint_jobs,
             &self.screen_descriptor,
         );
+        repaint_after
     }
 
     /// Render egui into an existing render pass. The pass must have `'static`
@@ -3065,6 +3186,43 @@ impl EditorOverlay {
         self.renderer
             .render(pass, &self.paint_jobs, &self.screen_descriptor);
     }
+}
+
+/// Where the last opened scene is remembered, under the project root.
+const LAST_SCENE_FILE: &str = ".melon/last_scene.txt";
+
+/// The scene named by `.melon/last_scene.txt`, if it is a `.ron` file under `assets/`.
+fn last_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(root.join(LAST_SCENE_FILE)).ok()?;
+    let rel = std::path::Path::new(text.trim());
+    let path = root.join(rel);
+    (is_asset_scene(rel) && path.is_file()).then_some(path)
+}
+
+/// A project-relative path of a `.ron` file under `assets/`, no `..`.
+fn is_asset_scene(rel: &std::path::Path) -> bool {
+    rel.starts_with("assets")
+        && rel.extension().is_some_and(|e| e == "ron")
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// `PlayerSettings::startup_scene`, if its file exists.
+fn player_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let player = root.join("config/player.ron");
+    if !player.is_file() {
+        return None;
+    }
+    let (settings, _) = melon_core::PlayerSettings::load(&player);
+    let path = root.join(&settings.startup_scene);
+    (!settings.startup_scene.is_empty() && path.is_file()).then_some(path)
+}
+
+/// The scene the editor opens at start: the last opened one, else the
+/// player's startup scene, else `None` (the default scene).
+pub fn startup_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    last_scene(root).or_else(|| player_scene(root))
 }
 
 fn sim_state(world: &World) -> SimulationState {
@@ -3601,6 +3759,8 @@ pub enum Shortcut {
     Redo,
     /// Ctrl+D.
     Duplicate,
+    /// Ctrl+Shift+W.
+    CloseProject,
     /// F2: rename in the Hierarchy.
     Rename,
 }
@@ -3628,6 +3788,7 @@ pub fn shortcut_for(
     match key {
         egui::Key::S if ctrl => Some(Shortcut::Save),
         egui::Key::Delete => Some(Shortcut::Delete),
+        egui::Key::W if ctrl && shift => Some(Shortcut::CloseProject),
         egui::Key::W if !flying && !ctrl => Some(Shortcut::Move),
         egui::Key::E if !flying && !ctrl => Some(Shortcut::Rotate),
         egui::Key::R if !flying && !ctrl => Some(Shortcut::Scale),
@@ -3705,7 +3866,8 @@ impl egui_dock::TabViewer for EditorTabs<'_> {
                 self.editor.content_tab_shown = true;
                 self.editor.content.blocked = self.editor.delete_confirm.is_some()
                     || self.editor.confirm_open.is_some()
-                    || self.editor.confirm_new;
+                    || self.editor.confirm_new
+                    || self.editor.confirm_close;
                 let playing = self
                     .world
                     .get_resource::<melon_core::AudioPreview>()
@@ -4900,6 +5062,39 @@ Connections:  {
     }
 
     #[test]
+    fn close_project_needs_confirm() {
+        let (mut editor, mut world, root) = browser_project("close_confirm");
+        editor.request_close_project(&mut world);
+        assert!(editor.confirm_close);
+        assert!(editor.pending_operation.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confirm_close_sets_pending() {
+        let (mut editor, mut world, root) = browser_project("close_pending");
+        editor.request_close_project(&mut world);
+        editor.resolve_close(false);
+        assert!(!editor.confirm_close && editor.pending_operation.is_none());
+        editor.request_close_project(&mut world);
+        editor.resolve_close(true);
+        assert!(!editor.confirm_close);
+        assert!(matches!(
+            editor.pending_operation,
+            Some(PendingOperation::Exit)
+        ));
+        assert!(editor.run_pending_operation(&mut world), "host exits");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn close_project_shortcut_maps_and_waits_for_typing() {
+        let s = |typing| shortcut_for(egui::Key::W, true, true, typing, false);
+        assert_eq!(s(false), Some(Shortcut::CloseProject));
+        assert_eq!(s(true), None);
+    }
+
+    #[test]
     fn new_scene_cancel_changes_nothing() {
         let (mut editor, mut world, root) = browser_project("new_scene_cancel");
         create_cube(&mut world);
@@ -5106,6 +5301,118 @@ Connections:  {
         let mut editor = Editor::new();
         editor.set_project_root(&root);
         (editor, world, root)
+    }
+
+    fn scene_project(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("melon_start_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::create_dir_all(root.join(".melon")).unwrap();
+        root
+    }
+
+    fn set_last(root: &std::path::Path, text: &str) {
+        std::fs::write(root.join(".melon/last_scene.txt"), text).unwrap();
+    }
+
+    fn set_startup(root: &std::path::Path, rel: &str) {
+        let settings = melon_core::PlayerSettings {
+            startup_scene: rel.into(),
+            ..Default::default()
+        };
+        std::fs::write(
+            root.join("config/player.ron"),
+            ron::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn startup_scene_prefers_the_last_scene() {
+        let root = scene_project("last_wins");
+        std::fs::write(root.join("assets/scenes/a.ron"), "").unwrap();
+        std::fs::write(root.join("assets/scenes/b.ron"), "").unwrap();
+        set_startup(&root, "assets/scenes/a.ron");
+        set_last(&root, "assets/scenes/b.ron");
+        assert_eq!(startup_scene(&root), Some(root.join("assets/scenes/b.ron")));
+    }
+
+    #[test]
+    fn startup_scene_falls_back_without_or_with_stale_last_scene() {
+        let root = scene_project("fallback");
+        std::fs::write(root.join("assets/scenes/a.ron"), "").unwrap();
+        set_startup(&root, "assets/scenes/a.ron");
+        std::fs::remove_file(root.join(".melon/last_scene.txt")).ok();
+        assert_eq!(startup_scene(&root), Some(root.join("assets/scenes/a.ron")));
+        set_last(&root, "assets/scenes/deleted.ron");
+        assert_eq!(startup_scene(&root), Some(root.join("assets/scenes/a.ron")));
+    }
+
+    #[test]
+    fn startup_scene_none_when_nothing_exists() {
+        let root = scene_project("none");
+        assert_eq!(startup_scene(&root), None);
+        set_startup(&root, "assets/scenes/missing.ron");
+        assert_eq!(startup_scene(&root), None);
+    }
+
+    #[test]
+    fn startup_scene_ignores_last_scene_outside_assets() {
+        let root = scene_project("outside");
+        std::fs::write(root.join("config/other.ron"), "").unwrap();
+        std::fs::write(root.join("assets/scenes/a.ron"), "").unwrap();
+        set_startup(&root, "assets/scenes/a.ron");
+        for bad in ["config/other.ron", "assets/../config/other.ron"] {
+            set_last(&root, bad);
+            assert_eq!(
+                startup_scene(&root),
+                Some(root.join("assets/scenes/a.ron")),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn changing_the_scene_writes_last_scene_txt() {
+        let (mut editor, _world, root) = browser_project("last_txt");
+        editor.set_current_scene(root.join("assets/scenes/x.ron"));
+        let text = std::fs::read_to_string(root.join(".melon/last_scene.txt")).unwrap();
+        assert_eq!(text, "assets/scenes/x.ron");
+    }
+
+    #[test]
+    fn a_scene_outside_assets_is_not_remembered() {
+        let (mut editor, _world, root) = browser_project("last_outside");
+        editor.set_current_scene(root.join("assets/scenes/x.ron"));
+        editor.set_current_scene(root.join("config/y.ron"));
+        let text = std::fs::read_to_string(root.join(".melon/last_scene.txt")).unwrap();
+        assert_eq!(text, "assets/scenes/x.ron");
+    }
+
+    #[test]
+    fn open_startup_scene_opens_it_and_saves_in_place() {
+        let (mut editor, mut world, root) = browser_project("open_start");
+        std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let scene = root.join("assets/scenes/s.ron");
+        scene::save_scene(&mut world, &scene).unwrap();
+        set_startup(&root, "assets/scenes/s.ron");
+        assert!(!editor.open_scene_can_save());
+        assert!(editor.open_startup_scene(&mut world));
+        assert!(editor.open_scene_can_save());
+        assert_eq!(editor.current_scene, Some(scene));
+    }
+
+    #[test]
+    fn open_startup_scene_with_broken_file_opens_nothing() {
+        let (mut editor, mut world, root) = browser_project("open_broken");
+        std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("assets/scenes/s.ron"), "not ron").unwrap();
+        set_startup(&root, "assets/scenes/s.ron");
+        assert!(!editor.open_startup_scene(&mut world));
+        assert!(!editor.open_scene_can_save());
     }
 
     fn editor_key(editor: &mut Editor, world: &mut World, key: egui::Key) {

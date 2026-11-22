@@ -15,6 +15,19 @@ pub mod colors {
     pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x41, 0x49, 0x56);
     pub const TEXT: Color32 = Color32::from_rgb(0xe1, 0xe5, 0xeb);
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x89, 0x91, 0x9d);
+    /// Secondary text (paths, versions, times) that keeps 4.5:1 on row fills.
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xa4, 0xab, 0xb6);
+    /// Text of a missing or disabled item, between TEXT_MUTED and TEXT_SECONDARY.
+    pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0xa0, 0xa6, 0xb0);
+    /// Small error text on row fills (ERROR is too dark there).
+    pub const ERROR_TEXT: Color32 = Color32::from_rgb(0xf0, 0x80, 0x80);
+    /// Hover fill of a list row, lighter than both alternating row fills.
+    pub const ROW_HOVER: Color32 = Color32::from_rgb(0x45, 0x4b, 0x54);
+    /// Alternating fills of the Project Manager list; ROW_HOVER and TEXT_SECONDARY were tuned against them.
+    pub const PROJECT_ROWS: [Color32; 2] = [
+        Color32::from_rgb(0x30, 0x34, 0x3a),
+        Color32::from_rgb(0x39, 0x3d, 0x43),
+    ];
     pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x79, 0xcf);
     pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x3e, 0x8b, 0xe2);
     pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0x23, 0x47, 0x6f);
@@ -77,6 +90,13 @@ pub mod sizes {
     pub const INSPECTOR_MIN_WIDTH: f32 = 280.0;
     pub const RIGHT_PANE: f32 = 260.0;
     pub const BOTTOM_PANE: f32 = 200.0;
+    /// Project manager: window, minimum window, project row height, New Project
+    /// dialog width, build log height.
+    pub const MANAGER_WINDOW: egui::Vec2 = egui::vec2(960.0, 600.0);
+    pub const MANAGER_MIN: egui::Vec2 = egui::vec2(720.0, 440.0);
+    pub const MANAGER_ROW: f32 = 56.0;
+    pub const DIALOG_NEW: f32 = 520.0;
+    pub const BUILD_LOG_HEIGHT: f32 = 260.0;
     pub const SETTINGS_WINDOW: egui::Vec2 = egui::vec2(720.0, 420.0);
     pub const SETTINGS_SECTIONS: f32 = 140.0;
     pub const SETTINGS_NAME: f32 = 140.0;

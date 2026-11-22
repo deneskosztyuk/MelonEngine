@@ -1,4 +1,4 @@
-//! Dev-build game plugin loader: loads the `melon_game` dylib, checks its ABI
+//! Dev-build game plugin loader: loads the `melon_test_game` dylib, checks its ABI
 //! fingerprint, builds it into the core and reloads it when the file changes.
 //! Old libraries are never unloaded: bevy keeps component descriptors (with
 //! drop functions inside the library) for the life of the world.
@@ -29,14 +29,14 @@ impl GameLoader {
         }
     }
 
-    /// Load the game dylib cargo builds next to the host exe (any profile or
+    /// Load the game dylib `dll_name` that cargo builds next to the host exe (any profile or
     /// target dir). On failure the editor runs without a game plugin.
-    pub fn start(core: &mut Core) -> Self {
+    pub fn start(core: &mut Core, dll_name: &str) -> Self {
         let dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default();
-        let source = dir.join(libloading::library_filename("melon_game"));
+        let source = dir.join(libloading::library_filename(dll_name));
         remove_stale_copies(&source);
         let mut loader = Self::new(source);
         match loader.load(core) {
@@ -68,7 +68,7 @@ impl GameLoader {
             copy = copy_name(source, n);
         }
         std::fs::copy(source, &copy).map_err(|e| format!("copy to {}: {e}", copy.display()))?;
-        // SAFETY: the library is melon_game built by this workspace; loading
+        // SAFETY: the library is melon_test_game built by this workspace; loading
         // runs only its Rust static initialisers.
         let library = unsafe { libloading::Library::new(&copy) }.map_err(|e| {
             format!(
@@ -156,8 +156,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_loader_uses_given_name() {
+        let mut core = Core::new();
+        let loader = GameLoader::start(&mut core, "no_such_game");
+        assert!(
+            loader
+                .source
+                .ends_with(libloading::library_filename("no_such_game"))
+        );
+    }
+
+    #[test]
     fn copy_names_are_unique() {
-        let source = PathBuf::from("target/debug/melon_game.dll");
+        let source = PathBuf::from("target/debug/melon_test_game.dll");
         let (a, b) = (copy_name(&source, 1), copy_name(&source, 2));
         assert_ne!(a, b);
         assert_eq!(a.parent(), source.parent());
@@ -167,7 +178,7 @@ mod tests {
     #[test]
     fn missing_library_is_an_error_and_keeps_core_usable() {
         let mut core = Core::new();
-        let mut loader = GameLoader::new("does/not/exist/melon_game.dll".into());
+        let mut loader = GameLoader::new("does/not/exist/melon_test_game.dll".into());
         assert!(loader.load(&mut core).is_err());
         assert!(loader.loaded.is_empty());
         core.update();
@@ -179,7 +190,7 @@ mod tests {
         // cargo builds the dependency's dylib beside this test exe.
         let built = std::env::current_exe()
             .unwrap()
-            .with_file_name(libloading::library_filename("melon_game"));
+            .with_file_name(libloading::library_filename("melon_test_game"));
         let dir = std::env::temp_dir().join(format!("melon_load_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join(built.file_name().unwrap());
@@ -203,7 +214,7 @@ mod tests {
         use melon_core::{SimulationState, Spin, Time, Transform};
         let built = std::env::current_exe()
             .unwrap()
-            .with_file_name(libloading::library_filename("melon_game"));
+            .with_file_name(libloading::library_filename("melon_test_game"));
         let dir = std::env::temp_dir().join(format!("melon_mismatch_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join(built.file_name().unwrap());
@@ -229,7 +240,7 @@ mod tests {
     fn unloadable_library_error_hints_at_cargo_run() {
         let dir = std::env::temp_dir().join(format!("melon_garbage_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("melon_game.dll");
+        let source = dir.join("melon_test_game.dll");
         std::fs::write(&source, b"not a library").unwrap();
         let mut core = Core::new();
         let error = GameLoader::new(source).load(&mut core).unwrap_err();
@@ -241,7 +252,7 @@ mod tests {
     fn poll_waits_for_interval() {
         let dir = std::env::temp_dir().join(format!("melon_poll_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("melon_game.dll");
+        let source = dir.join("melon_test_game.dll");
         std::fs::write(&source, b"not a library").unwrap();
         let mut core = Core::new();
         let mut loader = GameLoader::new(source);

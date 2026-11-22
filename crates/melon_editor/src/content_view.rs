@@ -96,6 +96,22 @@ pub(crate) fn id_label(
     response
 }
 
+/// One-line label no wider than `max_width`, ending with "…" when cut.
+fn fit_label(
+    painter: &egui::Painter,
+    name: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, color);
+    job.wrap.max_width = max_width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    painter.layout_job(job)
+}
+
 /// New Folder / Show in Explorer for a folder (right-click on a tree row
 /// or on empty space).
 fn folder_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
@@ -764,13 +780,15 @@ impl ContentBrowser {
                     );
                 }
             }
-            painter.text(
-                egui::pos2(rect.center().x, rect.bottom() - sizes::TILE_LABEL / 2.0),
-                egui::Align2::CENTER_CENTER,
+            let galley = fit_label(
+                &painter,
                 &entry.name,
                 small,
                 text,
+                rect.width() - 2.0 * sizes::SPACING,
             );
+            let center = egui::pos2(rect.center().x, rect.bottom() - sizes::TILE_LABEL / 2.0);
+            painter.galley(center - galley.size() / 2.0, galley, text);
         }
         let mut hover = entry.name.clone();
         if let Some(folder) = folder {
@@ -782,6 +800,31 @@ impl ContentBrowser {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn long_label_is_cut_with_an_ellipsis_and_a_short_one_is_not() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let font = egui::FontId::proportional(14.0);
+            let long = fit_label(
+                &painter,
+                "environments_and_more",
+                font.clone(),
+                Color32::WHITE,
+                40.0,
+            );
+            assert!(long.size().x <= 40.0, "{}", long.size().x);
+            assert!(
+                long.rows[0].text().ends_with('…'),
+                "{}",
+                long.rows[0].text()
+            );
+            let short = fit_label(&painter, "ab", font, Color32::WHITE, 40.0);
+            assert_eq!(short.rows[0].text(), "ab");
+        });
+    }
+
     use crate::content::{AssetDrag, BrowserRequest, ContentBrowser};
     use std::path::PathBuf;
 
