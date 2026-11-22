@@ -644,4 +644,76 @@ mod tests {
         assert_eq!(format_number(0.25, 3), "0.25");
         assert_eq!(format_number(-0.0004, 3), "-0");
     }
+
+    #[test]
+    fn hostile_text_keeps_value() {
+        let long = "9".repeat(400);
+        for text in [
+            "1e400",
+            "5-",
+            "5--",
+            "((",
+            ")",
+            "1/(1-1)",
+            "0*inf",
+            long.as_str(),
+        ] {
+            let mut h = Harness::new(3.0);
+            h.type_text(text);
+            assert!(h.value.is_finite(), "{text:?} -> {}", h.value);
+            assert!(
+                h.value == 3.0 || eval_expr(text).is_some(),
+                "{text:?} -> {}",
+                h.value
+            );
+        }
+        let mut h = Harness::new(3.0);
+        h.type_text("--5");
+        assert!(h.value.is_finite());
+    }
+
+    #[test]
+    fn integer_scrub_at_bounds_clamps_without_panic() {
+        // u32 field: min 0 .. max u32::MAX
+        let mut h = Harness::new(0.0);
+        h.integer = true;
+        h.min = 0.0;
+        h.max = f64::from(u32::MAX);
+        h.speed = 1.0;
+        h.scrub(-40.0, Modifiers::NONE);
+        assert_eq!(h.value, 0.0);
+        let mut h = Harness::new(f64::from(i32::MAX));
+        h.integer = true;
+        h.speed = 1.0;
+        h.scrub(400.0, Modifiers::NONE);
+        assert_eq!(h.value, f64::from(i32::MAX));
+    }
+
+    #[test]
+    fn nan_stored_is_left_alone_and_does_not_panic() {
+        let mut h = Harness::new(f64::NAN);
+        h.min = 0.0;
+        h.max = 1.0;
+        assert!(!h.frame(vec![], Modifiers::NONE));
+        assert!(h.value.is_nan());
+    }
+
+    #[test]
+    #[ignore = "bug: f64::clamp panics when a hint has min > max (spin_slider.rs limit())"]
+    fn inverted_range_does_not_panic() {
+        let mut h = Harness::new(0.0);
+        h.min = 5.0;
+        h.max = 1.0;
+        h.frame(vec![], Modifiers::NONE);
+    }
+
+    #[test]
+    #[ignore = "bug: a stored value outside the range is rewritten when merely drawn (spin_slider.rs show(): set(value, *value))"]
+    fn drawing_does_not_clamp_a_stored_value() {
+        let mut h = Harness::new(5.0);
+        h.min = 0.0;
+        h.max = 1.0;
+        assert!(!h.frame(vec![], Modifiers::NONE));
+        assert_eq!(h.value, 5.0);
+    }
 }

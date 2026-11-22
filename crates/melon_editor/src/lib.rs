@@ -6718,6 +6718,166 @@ Connections:  {
         assert_eq!(h.steps(), 0);
     }
 
+    fn frames(h: &mut InspectorHarness, n: usize) {
+        for _ in 0..n {
+            h.frame(Vec::new());
+        }
+    }
+
+    #[test]
+    #[ignore = "bug: SpinSlider clamps a stored value on display (scale 0 -> 0.001), spin_slider.rs show() set(value, *value)"]
+    fn display_keeps_zero_scale_axis_and_records_nothing() {
+        let mut h = scale_entity(glam::Vec3::new(0.0, 1.0, 1.0));
+        frames(&mut h, 5);
+        let s = h.world.get::<Transform>(h.entity).unwrap().scale;
+        assert_eq!(
+            s,
+            glam::Vec3::new(0.0, 1.0, 1.0),
+            "drawing clamped the scale"
+        );
+        assert_eq!(h.steps(), 0);
+    }
+
+    #[test]
+    #[ignore = "bug: SpinSlider clamps a stored value on display (volume 5 -> 1), spin_slider.rs show() set(value, *value)"]
+    fn display_keeps_out_of_range_field_and_records_nothing() {
+        let audio = melon_core::AudioSource {
+            volume: 5.0, // hint 0..1
+            ..Default::default()
+        };
+        let mut h = entity_with(audio);
+        frames(&mut h, 5);
+        let v = h
+            .world
+            .get::<melon_core::AudioSource>(h.entity)
+            .unwrap()
+            .volume;
+        assert_eq!(v, 5.0, "drawing clamped the volume");
+        assert_eq!(h.steps(), 0);
+    }
+
+    #[test]
+    fn untouched_inspector_records_no_step_for_many_frames() {
+        let mut h = entity_with((body(3.0), melon_core::Collider::default(), Spin));
+        frames(&mut h, 30);
+        assert_eq!(h.steps(), 0);
+    }
+
+    #[test]
+    fn nan_stored_in_a_component_is_not_overwritten_or_panics() {
+        let mut h = entity_with(body(f32::NAN));
+        frames(&mut h, 5);
+        assert!(mass_of(&h).is_nan());
+        assert_eq!(h.steps(), 0);
+    }
+
+    #[test]
+    fn rotation_numbers_match_between_transform_and_reflected_quat() {
+        let q = glam::Quat::from_euler(glam::EulerRot::YXZ, 0.4, 0.7, -0.3);
+        let (y, x, z) = q.to_euler(glam::EulerRot::YXZ);
+        let mut world = melon_core::Core::new().world;
+        let e = world
+            .spawn((
+                Name("E".to_string()),
+                Transform {
+                    rotation: q,
+                    ..Default::default()
+                },
+            ))
+            .id();
+        let mut h = InspectorHarness::new(world, e);
+        let t = card_id::<Transform>().with("rotation");
+        // Type each displayed number back: a no-op if they are the YXZ angles.
+        for (i, v) in [x, y, z].into_iter().enumerate() {
+            h.type_into(
+                t.with(i).with("spin"),
+                replace_with(&format!("{}", v.to_degrees())),
+            );
+        }
+        let got = h.world.get::<Transform>(e).unwrap().rotation;
+        assert!(got.angle_between(q) < 1e-2, "{got:?} vs {q:?}");
+    }
+
+    #[test]
+    #[ignore = "bug: EditHint is read on struct fields only, so enum-variant fields (Collider Sphere radius) show no unit"]
+    fn collider_sphere_radius_shows_metre_suffix() {
+        let mut h = entity_with(melon_core::Collider {
+            shape: melon_core::ColliderShape::Sphere { radius: 0.5 },
+            ..Default::default()
+        });
+        h.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 900.0),
+            )),
+            time: Some(h.time),
+            ..Default::default()
+        };
+        let (editor, world) = (&mut h.editor, &mut h.world);
+        let out = h.ctx.run_ui(input, |ui| editor.build_inspector(world, ui));
+        let shown: String = out
+            .shapes
+            .iter()
+            .map(|s| format!("{:?}", s.shape))
+            .collect();
+        assert!(
+            shown.contains("0.5m") || shown.contains("0.5 m"),
+            "no m suffix"
+        );
+    }
+
+    #[test]
+    #[ignore = "bug: Esc during an Inspector scrub also runs the ReleaseGame shortcut (handle_shortcuts runs before the panels and does not skip a drag)"]
+    fn esc_cancelling_a_scrub_does_not_release_game_focus() {
+        let mut h = entity_with(Spin);
+        h.world.insert_resource(InputFocus::Game);
+        let start = h.center(position_x());
+        h.frame(vec![egui::Event::PointerMoved(start)]);
+        h.frame(vec![InspectorHarness::pointer_button(start, true)]);
+        let mut pos = start;
+        for _ in 0..3 {
+            pos.x += 8.0;
+            h.frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        // The real frame order: shortcuts, then the panels.
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 900.0),
+            )),
+            time: Some(h.time + 0.05),
+            events: vec![InspectorHarness::key(egui::Key::Escape)],
+            ..Default::default()
+        };
+        let (editor, world) = (&mut h.editor, &mut h.world);
+        let _ = h.ctx.run_ui(input, |ui| {
+            editor.handle_shortcuts(world, ui);
+            editor.build_inspector(world, ui);
+        });
+        assert_eq!(input_focus(&h.world), InputFocus::Game);
+    }
+
+    #[test]
+    fn filter_with_regex_characters_does_not_panic() {
+        let mut h = entity_with((body(0.0), Spin));
+        for f in [".*", "[", "(", "\\", "a{2", "*", "ü"] {
+            set_filter(&h, f);
+            frames(&mut h, 2);
+        }
+    }
+
+    #[test]
+    fn paste_with_empty_clipboard_changes_nothing() {
+        let mut h = entity_with(body(7.0));
+        let card = card_id::<melon_core::RigidBody>();
+        h.open_menu(card);
+        let paste = h.ctx.read_response(card.with("menu_paste")).unwrap();
+        assert!(!paste.enabled());
+        assert_eq!(mass_of(&h), 7.0);
+        assert_eq!(h.steps(), 0);
+    }
+
     /// Every field of a registered component's struct, as `Type.field`
     /// with its docs and `EditHint`.
     fn component_fields() -> Vec<(String, Option<String>, Option<melon_core::EditHint>)> {

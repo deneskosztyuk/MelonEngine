@@ -538,4 +538,23 @@ mod tests {
         assert!(!reference.guid.is_empty(), "the meta gave it a GUID");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    #[ignore = "bug: viewing a .env card rewrites the file with the clamped value, via SpinSlider display clamp"]
+    fn drawing_an_out_of_range_value_does_not_write_the_file() {
+        let root = project("range");
+        let mut asset = EnvironmentAsset::default();
+        asset.sun.elevation = 200.0; // hint max is 90
+        asset.save(&root.join("assets/a.env")).unwrap();
+        let before = std::fs::read_to_string(root.join("assets/a.env")).unwrap();
+        let mut world = world_for(&root);
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            frame(&ctx, &mut world, &root, vec![]);
+        }
+        let after = std::fs::read_to_string(root.join("assets/a.env")).unwrap();
+        assert_eq!(before, after, "viewing rewrote the file");
+        assert!(world.resource::<EnvironmentPreview>().0.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
