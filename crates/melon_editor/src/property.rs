@@ -230,7 +230,7 @@ pub fn property_row(
                 }
                 let revertable = default.filter(|d| differs(value, *d));
                 if let Some(default) = revertable {
-                    let arrow = egui::RichText::new("\u{21a9}").color(theme::colors::REVERT);
+                    let arrow = egui::RichText::new("\u{21ba}").color(theme::colors::REVERT);
                     let revert = id_label(ui, id.with("revert"), arrow, false)
                         .on_hover_text("Revert to default");
                     if revert.clicked() && value.try_apply(default).is_ok() {
@@ -402,7 +402,7 @@ pub fn section(
 }
 
 /// A component's full-width bar: fold arrow, `title`, "(N changes)" when
-/// folded, and a "\u{22ee}" button (`id.with("menu")`) opening `menu`. Fold
+/// folded, and a "\u{2026}" button (`id.with("menu")`) opening `menu`. Fold
 /// state as in `section`; the filter hides a bar without a matching row.
 pub fn category_bar(
     ui: &mut Ui,
@@ -437,7 +437,7 @@ pub fn category_bar(
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = ui.menu_button("\u{22ee}", menu);
+                    let button = ui.menu_button("\u{2026}", menu);
                     ui.interact(button.response.rect, id.with("menu"), Sense::hover());
                 });
             });

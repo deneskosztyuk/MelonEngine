@@ -6772,6 +6772,17 @@ Connections:  {
     }
 
     #[test]
+    fn inspector_glyphs_exist_in_the_fonts() {
+        // Revert arrow, scale chain, category menu, remove cross, degrees.
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        for glyph in ["\u{21ba}", "\u{26d3}", "\u{2026}", "\u{d7}", "\u{b0}"] {
+            let has = ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(14.0), glyph));
+            assert!(has, "no glyph for {glyph:?}");
+        }
+    }
+
+    #[test]
     fn add_component_lists_only_missing_addable() {
         let mut h = entity_with(Spin);
         h.open_add_component();

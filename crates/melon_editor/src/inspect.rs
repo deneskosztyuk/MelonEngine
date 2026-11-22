@@ -52,15 +52,6 @@ pub enum WidgetKind {
     Degrees { min: f32, max: f32 },
     /// A linear `Vec3` colour edited with a colour picker.
     Color,
-    /// An `f32` drag value with a range, speed, unit suffix and decimals
-    /// (from `melon_core::EditHint`).
-    Drag {
-        min: f32,
-        max: f32,
-        speed: f32,
-        suffix: &'static str,
-        decimals: usize,
-    },
     /// A linear `Vec3` colour that may exceed 1: a colour button on the
     /// colour divided by its largest channel plus an intensity drag value
     /// (that channel).
@@ -374,23 +365,6 @@ fn widget_ui(
         WidgetKind::Degrees { min, max } => {
             let v = value.try_downcast_mut::<f32>()?;
             Some(degrees_field(ui, id.with("spin"), v, *min, *max))
-        }
-        WidgetKind::Drag {
-            min,
-            max,
-            speed,
-            suffix,
-            decimals,
-        } => {
-            let v = value.try_downcast_mut::<f32>()?;
-            let hint = EditHint {
-                min: *min,
-                max: *max,
-                speed: *speed,
-                suffix,
-                decimals: *decimals,
-            };
-            Some(number_f32(ui, id, v, Some(&hint)))
         }
         WidgetKind::HdrColor => {
             let v = value.try_downcast_mut::<Vec3>()?;
@@ -854,8 +828,8 @@ pub fn vector_ui(
                 axes[j] = before[j] * ratio;
             }
         }
-        let toggle = id_label(ui, id.with("chain"), "\u{1f517}", on)
-            .on_hover_text("Scale all axes together");
+        let toggle =
+            id_label(ui, id.with("chain"), "\u{26d3}", on).on_hover_text("Scale all axes together");
         if toggle.clicked() {
             *link = !on;
         }
@@ -1446,28 +1420,6 @@ mod tests {
         assert_eq!(w / 2.0, Vec3::new(0.25, 0.5, 1.0));
         // Black pick keeps the colour.
         assert_eq!(hdr_pick(Vec3::ZERO, c, i), v);
-    }
-
-    #[test]
-    fn drag_widget_clamps_to_its_range() {
-        let mut h = Harness::new();
-        h.widgets.insert(
-            "speed",
-            FieldWidget {
-                label: Some("Elevation".into()),
-                kind: WidgetKind::Drag {
-                    min: -90.0,
-                    max: 90.0,
-                    speed: 0.5,
-                    suffix: "\u{b0}",
-                    decimals: 1,
-                },
-            },
-        );
-        let mut value = sample();
-        value.speed = 120.0;
-        h.frame(&mut value, vec![]);
-        assert_eq!(value.speed, 90.0);
     }
 
     #[test]
