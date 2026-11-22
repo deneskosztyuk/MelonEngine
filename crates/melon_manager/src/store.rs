@@ -29,6 +29,9 @@ pub struct ProjectList {
     pub entries: Vec<Entry>,
     pub sort: Sort,
     pub default_parent: Option<PathBuf>,
+    /// Set by `load` when an unreadable file could not be backed up: `save` refuses.
+    #[serde(skip)]
+    pub read_only: bool,
 }
 
 fn with_suffix(file: &Path, suffix: &str) -> PathBuf {
@@ -56,22 +59,43 @@ impl ProjectList {
         let text = match std::fs::read_to_string(file) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
-            Err(_) => return (Self::default(), Some(Self::broken(file))),
+            Err(_) => return Self::broken(file),
         };
         match ron::from_str(&text) {
             Ok(list) => (list, None),
-            Err(_) => (Self::default(), Some(Self::broken(file))),
+            Err(_) => Self::broken(file),
         }
     }
 
-    /// Keeps the unreadable file as `<file>.bak` (replacing an older one) so a save never destroys it.
-    fn broken(file: &Path) -> String {
-        let _ = std::fs::rename(file, with_suffix(file, ".bak"));
-        "Cannot read projects.ron. Starting with an empty list.".to_string()
+    /// Keeps the unreadable file as `<file>.bak` (replacing an older one). Without a backup the
+    /// list is read-only, so a save never destroys the file.
+    fn broken(file: &Path) -> (Self, Option<String>) {
+        let bak = with_suffix(file, ".bak");
+        if std::fs::rename(file, &bak).is_ok() || std::fs::copy(file, &bak).is_ok() {
+            return (
+                Self::default(),
+                Some("Cannot read projects.ron. Starting with an empty list.".into()),
+            );
+        }
+        (
+            Self {
+                read_only: true,
+                ..Self::default()
+            },
+            Some(
+                "Cannot read projects.ron, and it could not be backed up. Fix or delete it before changing the list."
+                    .into(),
+            ),
+        )
     }
 
     /// Writes `<file>.tmp`, then renames it over `file`.
     pub fn save(&self, file: &Path) -> std::io::Result<()> {
+        if self.read_only {
+            return Err(std::io::Error::other(
+                "projects.ron could not be read or backed up",
+            ));
+        }
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -269,6 +293,7 @@ mod tests {
             entries: vec![entry("C:/a", true, Some(5)), entry("C:/b", false, None)],
             sort: Sort::Name,
             default_parent: Some(PathBuf::from("C:/games")),
+            read_only: false,
         };
         list.save(&file).unwrap();
         assert_eq!(ProjectList::load(&file), (list, None));
@@ -426,5 +451,53 @@ mod tests {
         ];
         assert_eq!(visible(&rows, "sky", Sort::Name), vec![0]);
         assert_eq!(visible(&rows, "GAMES", Sort::Name), vec![1, 0]);
+    }
+
+    #[test]
+    fn read_only_list_never_saves() {
+        let dir = temp("read_only");
+        let file = dir.join("projects.ron");
+        std::fs::write(&file, "keep me (").unwrap();
+        let list = ProjectList {
+            read_only: true,
+            ..Default::default()
+        };
+        assert!(list.save(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep me (");
+        assert!(!dir.join("projects.ron.tmp").exists());
+    }
+
+    #[test]
+    fn engine_state_same_other_not_found() {
+        let base = temp("engine_state");
+        let (eng, other) = (base.join("eng"), base.join("other"));
+        let proj = base.join("proj");
+        for d in [&eng, &other, &proj] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        project(&proj, "P");
+        let e = Entry {
+            path: proj.clone(),
+            favourite: false,
+            last_opened: None,
+        };
+        let state = |engine: &Path| {
+            let core = engine.join("crates").join("melon_core");
+            let p = core.to_string_lossy().replace('\\', "/");
+            std::fs::write(
+                proj.join("Cargo.toml"),
+                format!(
+                    "[dependencies]
+melon_core = {{ path = \"{p}\" }}
+"
+                ),
+            )
+            .unwrap();
+            read_row(&e, &eng).engine
+        };
+        assert_eq!(state(&eng), EngineState::Same);
+        assert_eq!(state(&other), EngineState::Other(other.clone()));
+        let gone = base.join("gone");
+        assert_eq!(state(&gone), EngineState::NotFound(gone.clone()));
     }
 }
