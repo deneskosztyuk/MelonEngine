@@ -10,6 +10,7 @@ use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use glam::{Mat4, Vec3};
 
+use crate::EditHint;
 use crate::assets::{AssetGuid, AssetServer, Handle, Model};
 
 /// One level: a model (GUID wins, else path) used while the object covers at
@@ -17,8 +18,12 @@ use crate::assets::{AssetGuid, AssetServer, Handle, Model};
 #[derive(Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Default)]
 pub struct LodLevel {
+    /// The level's model, by GUID (wins when it resolves).
     pub guid: String,
+    /// The level's model, by project-relative path.
     pub path: String,
+    /// Used from this share of the view height (0 to 1) down to the next level's.
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.005, suffix: "", decimals: 3 })]
     pub screen_height: f32,
 }
 
@@ -43,8 +48,10 @@ impl LodLevel {
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Component, Default)]
 pub struct Lod {
+    /// Levels from the most to the least detailed, thresholds falling.
     pub levels: Vec<LodLevel>,
     /// Margin (share of a threshold) a switch must be past; 0.1 = 10%.
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.005, suffix: "", decimals: 3 })]
     pub hysteresis: f32,
 }
 

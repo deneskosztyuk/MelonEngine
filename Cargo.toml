@@ -30,7 +30,7 @@ melon_test_game = { path = "crates/melon_test_game" }
 melon_test_editor = { path = "crates/melon_test_editor" }
 
 bevy_ecs = "0.19"
-bevy_reflect = { version = "0.19", default-features = false, features = ["std"] }
+bevy_reflect = { version = "0.19", default-features = false, features = ["std", "reflect_documentation"] }
 glam = { version = "0.33", features = ["bytemuck", "serde"] }
 wgpu = "29"
 winit = "0.30"

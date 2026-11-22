@@ -256,6 +256,7 @@ Core features all three share, and where MelonEngine stands.
 | Gameplay | Networking | ❌ (not core for a first game) |
 | Editor | Viewport, gizmos, snapping | ✅ (no local/world toggle) |
 | Editor | Hierarchy, inspector | ✅ |
+| Editor | Inspector UX (property rows, SpinSlider, revert, filter, category bars) | ✅ |
 | Editor | Content browser | ✅ |
 | Editor | Undo / redo | 🧪 |
 | Editor | Play in editor | ✅ |
