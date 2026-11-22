@@ -946,9 +946,17 @@ fn payload_enum_ui(
                     let Some(field) = e.field_at_mut(i) else {
                         continue;
                     };
-                    ui.label(&name);
+                    let meta = match info.variant(&current) {
+                        Some(VariantInfo::Struct(v)) => v.field(&name),
+                        _ => None,
+                    };
+                    let hint = meta.and_then(|f| f.custom_attributes().get::<EditHint>().copied());
+                    let label = ui.label(&name);
+                    if let Some(docs) = meta.and_then(|f| f.docs()) {
+                        label.on_hover_text(docs.trim());
+                    }
                     let row = id.with(name.as_str());
-                    let editor = ui.scope(|ui| value_ui(ui, row, field, registry, None));
+                    let editor = ui.scope(|ui| value_ui(ui, row, field, registry, hint.as_ref()));
                     ui.interact(editor.response.rect, row, egui::Sense::hover());
                     changed |= editor.inner;
                     ui.end_row();
@@ -1766,9 +1774,23 @@ mod tests {
         let mut value = sample();
         h.frame(&mut value, vec![]);
         assert!(h.shown.contains("2m"), "suffix from the hint: {}", h.shown);
-        // The hint's range clamps a stored value.
+        // Drawing leaves a stored value outside the hint's range alone.
         value.speed = 500.0;
-        assert!(h.frame(&mut value, vec![]));
+        assert!(!h.frame(&mut value, vec![]));
+        assert_eq!(value.speed, 500.0);
+        // A typed value beyond the range clamps.
+        h.click(&mut value, root().with("speed").with("spin"));
+        h.frame(&mut value, vec![]);
+        h.frame(&mut value, vec![egui::Event::Text("700".into())]);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(&mut value, vec![enter]);
+        h.frame(&mut value, vec![]);
         assert_eq!(value.speed, 100.0);
     }
 

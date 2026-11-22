@@ -127,6 +127,10 @@ pub fn engine_icon() -> image::RgbaImage {
 /// Editor holds the UI state (selection, gizmo mode, etc.) and builds the egui UI.
 pub struct Editor {
     selected: Option<Entity>,
+    /// The entity the Inspector drew last frame; a change drops edits in progress.
+    inspected: Option<Entity>,
+    /// An egui drag was on at the end of the last frame.
+    was_dragged: bool,
     gizmo_mode: GizmoMode,
     gizmo_drag: Option<GizmoDrag>,
     hovered: Option<GizmoHandle>,
@@ -255,6 +259,8 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             selected: None,
+            inspected: None,
+            was_dragged: false,
             gizmo_mode: GizmoMode::Move,
             gizmo_drag: None,
             hovered: None,
@@ -502,6 +508,7 @@ impl Editor {
             GizmoMode::Scale => "Scale",
         });
         self.history.track(world, self.selected, active, hint);
+        self.was_dragged = ctx.dragged_id().is_some();
     }
 
     /// A rename whose row is not on screen (filtered out, panel closed) is
@@ -629,6 +636,9 @@ impl Editor {
                 continue;
             }
             match shortcut {
+                // Esc ends a scrub or gizmo drag first (egui drops the drag on Esc
+                // before this runs, hence `was_dragged`).
+                Shortcut::ReleaseGame if dragging || self.was_dragged => {}
                 Shortcut::ReleaseGame => world.insert_resource(InputFocus::Editor),
                 Shortcut::Save => self.save(world),
                 // With the Content Browser focused, Delete is its file delete.
@@ -2237,6 +2247,10 @@ impl Editor {
     }
 
     fn build_inspector(&mut self, world: &mut World, ui: &mut egui::Ui) {
+        // A number being typed or scrubbed belongs to the entity it started on.
+        if std::mem::replace(&mut self.inspected, self.selected) != self.selected {
+            spin_slider::drop_edits(ui.ctx());
+        }
         let asset = self.content.selected().and_then(|path| {
             world
                 .get_resource::<AssetServer>()
@@ -6718,6 +6732,63 @@ Connections:  {
         assert_eq!(h.steps(), 0);
     }
 
+    #[test]
+    fn component_bar_counts_nested_changed_leaves() {
+        let mut h = scale_entity(glam::Vec3::new(2.0, 3.0, 4.0));
+        h.click(card_id::<Transform>().with("header"));
+        h.frame(Vec::new());
+        h.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(700.0, 900.0),
+            )),
+            time: Some(h.time),
+            ..Default::default()
+        };
+        let (editor, world) = (&mut h.editor, &mut h.world);
+        let out = h.ctx.run_ui(input, |ui| editor.build_inspector(world, ui));
+        let shown: String = out
+            .shapes
+            .iter()
+            .map(|s| format!("{:?}", s.shape))
+            .collect();
+        assert!(shown.contains("(3 changes)"), "{shown}");
+    }
+
+    #[test]
+    fn typing_a_number_records_one_step_when_it_commits() {
+        let mut h = entity_with(Spin);
+        let pos = h.center(position_x());
+        h.frame(vec![egui::Event::PointerMoved(pos)]);
+        h.frame(vec![InspectorHarness::pointer_button(pos, true)]);
+        h.frame(vec![InspectorHarness::pointer_button(pos, false)]);
+        h.frame(Vec::new());
+        // Arrow keys change the value live while the text field has focus.
+        for _ in 0..4 {
+            h.frame(vec![InspectorHarness::key(egui::Key::ArrowUp)]);
+            h.frame(Vec::new());
+        }
+        let x = |h: &InspectorHarness| h.world.get::<Transform>(h.entity).unwrap().translation.x;
+        assert!(x(&h) > 0.0, "the value moved while typing");
+        assert_eq!(h.steps(), 0, "no step while the edit is open");
+        h.frame(vec![InspectorHarness::key(egui::Key::Enter)]);
+        frames(&mut h, 3);
+        assert_eq!(h.steps(), 1);
+    }
+
+    #[test]
+    fn typing_a_name_records_one_step_when_it_commits() {
+        let mut h = entity_with(Spin);
+        let name = egui::Id::new("inspector_name");
+        h.type_into(name, vec![text("X"), text("Y")]);
+        frames(&mut h, 3);
+        assert_eq!(h.steps(), 0, "still typing");
+        h.frame(vec![InspectorHarness::key(egui::Key::Enter)]);
+        frames(&mut h, 3);
+        assert_eq!(h.steps(), 1);
+    }
+
     fn frames(h: &mut InspectorHarness, n: usize) {
         for _ in 0..n {
             h.frame(Vec::new());
@@ -6725,7 +6796,6 @@ Connections:  {
     }
 
     #[test]
-    #[ignore = "bug: SpinSlider clamps a stored value on display (scale 0 -> 0.001), spin_slider.rs show() set(value, *value)"]
     fn display_keeps_zero_scale_axis_and_records_nothing() {
         let mut h = scale_entity(glam::Vec3::new(0.0, 1.0, 1.0));
         frames(&mut h, 5);
@@ -6739,7 +6809,6 @@ Connections:  {
     }
 
     #[test]
-    #[ignore = "bug: SpinSlider clamps a stored value on display (volume 5 -> 1), spin_slider.rs show() set(value, *value)"]
     fn display_keeps_out_of_range_field_and_records_nothing() {
         let audio = melon_core::AudioSource {
             volume: 5.0, // hint 0..1
@@ -6799,7 +6868,6 @@ Connections:  {
     }
 
     #[test]
-    #[ignore = "bug: EditHint is read on struct fields only, so enum-variant fields (Collider Sphere radius) show no unit"]
     fn collider_sphere_radius_shows_metre_suffix() {
         let mut h = entity_with(melon_core::Collider {
             shape: melon_core::ColliderShape::Sphere { radius: 0.5 },
@@ -6828,7 +6896,6 @@ Connections:  {
     }
 
     #[test]
-    #[ignore = "bug: Esc during an Inspector scrub also runs the ReleaseGame shortcut (handle_shortcuts runs before the panels and does not skip a drag)"]
     fn esc_cancelling_a_scrub_does_not_release_game_focus() {
         let mut h = entity_with(Spin);
         h.world.insert_resource(InputFocus::Game);
@@ -6879,7 +6946,6 @@ Connections:  {
     }
 
     #[test]
-    #[ignore = "bug: a number being typed survives a selection change (ids carry no entity), so the next Enter / blur commits it to the newly selected entity; spin_slider.rs State in egui memory"]
     fn number_typed_before_selection_change_never_lands_on_new_entity() {
         let mut h = entity_with(Spin);
         let a = h.entity;
@@ -6897,7 +6963,6 @@ Connections:  {
     }
 
     #[test]
-    #[ignore = "bug: a scrub in progress survives a selection change the same way (state keyed by id without entity)"]
     fn selection_change_mid_scrub_does_not_move_new_entity() {
         let mut h = entity_with(Spin);
         let b = spawn_b(&mut h, Spin);

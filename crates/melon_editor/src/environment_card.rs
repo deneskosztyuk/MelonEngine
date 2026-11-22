@@ -540,7 +540,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: viewing a .env card rewrites the file with the clamped value, via SpinSlider display clamp"]
     fn drawing_an_out_of_range_value_does_not_write_the_file() {
         let root = project("range");
         let mut asset = EnvironmentAsset::default();

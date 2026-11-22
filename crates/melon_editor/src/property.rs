@@ -510,6 +510,15 @@ mod tests {
         assert_eq!(count_changes(&Three::default(), &Three::default()), 0);
     }
 
+    #[test]
+    fn count_changes_recurses_into_nested_structs() {
+        // Two changed leaves inside one nested struct count 2, not 1.
+        let v = Holder {
+            v: Vec3::new(1.0, 2.0, 0.0),
+        };
+        assert_eq!(count_changes(&v, &Holder { v: Vec3::ZERO }), 2);
+    }
+
     /// One property row (a float with a default) or section, headless.
     struct Harness {
         ctx: egui::Context,

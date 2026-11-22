@@ -40,6 +40,18 @@ struct State {
     focus: bool,
 }
 
+/// Forget every scrub and typed text, and drop focus and drag (the Inspector
+/// shows another entity now).
+pub fn drop_edits(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_by_type::<State>());
+    ctx.stop_dragging();
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+}
+
 impl<'a> SpinSlider<'a> {
     pub fn new(value: &'a mut f64) -> Self {
         Self {
@@ -90,6 +102,12 @@ impl<'a> SpinSlider<'a> {
             suffix,
             integer,
         } = self;
+        // An inverted or NaN range is no range; drawing never edits the value.
+        let (min, max) = if min <= max {
+            (min, max)
+        } else {
+            (f64::NEG_INFINITY, f64::INFINITY)
+        };
         let decimals = if integer { 0 } else { decimals };
         let step = if integer { 1.0 } else { speed };
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), theme::sizes::INPUT_HEIGHT));
@@ -103,9 +121,6 @@ impl<'a> SpinSlider<'a> {
                 changed = true;
             }
         };
-        // A stored value outside the range is brought into it, as egui's DragValue did.
-        set(value, *value);
-
         // Scrub. Esc makes egui drop the drag itself, so a scrub that was on
         // last frame and is gone now with Esc down is a cancel too.
         if let Some(start) = state.start
@@ -518,6 +533,8 @@ mod tests {
         let changed = h.frame(vec![Harness::key(Key::Escape)], Modifiers::NONE);
         assert!(changed, "the restore is a change the caller must apply");
         assert_eq!(h.value, 1.0);
+        h.frame(vec![], Modifiers::NONE);
+        assert!(h.ctx.dragged_id().is_none(), "the drag is over");
         // The rest of the drag does nothing.
         h.frame(
             vec![egui::Event::PointerMoved(pos + vec2(30.0, 0.0))],
@@ -527,6 +544,27 @@ mod tests {
         h.release(pos);
         assert_eq!(h.value, 1.0);
         assert!(h.ctx.dragged_id().is_none());
+    }
+
+    #[test]
+    fn right_click_during_drag_cancels_and_ends_the_drag() {
+        let mut h = Harness::new(1.0);
+        let pos = h.scrub(40.0, Modifiers::NONE);
+        let right = egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(h.frame(vec![right], Modifiers::NONE));
+        assert_eq!(h.value, 1.0);
+        h.frame(vec![], Modifiers::NONE);
+        assert!(h.ctx.dragged_id().is_none(), "the drag is over");
+        h.frame(
+            vec![egui::Event::PointerMoved(pos + vec2(30.0, 0.0))],
+            Modifiers::NONE,
+        );
+        assert_eq!(h.value, 1.0);
     }
 
     #[test]
@@ -699,7 +737,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: f64::clamp panics when a hint has min > max (spin_slider.rs limit())"]
     fn inverted_range_does_not_panic() {
         let mut h = Harness::new(0.0);
         h.min = 5.0;
@@ -708,7 +745,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: a stored value outside the range is rewritten when merely drawn (spin_slider.rs show(): set(value, *value))"]
     fn drawing_does_not_clamp_a_stored_value() {
         let mut h = Harness::new(5.0);
         h.min = 0.0;

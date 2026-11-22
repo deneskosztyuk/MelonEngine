@@ -76,15 +76,23 @@ impl Default for RigidBody {
 pub enum ColliderShape {
     /// Scaled by the entity's world scale.
     Box {
+        /// Half the box size along each axis, in metres.
+        #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
         #[reflect(remote = Vec3Reflect)]
         half_extents: Vec3,
     },
     Sphere {
+        /// Radius in metres.
+        #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
         radius: f32,
     },
     /// `half_height` of the straight part along Y.
     Capsule {
+        /// Half the length of the straight part along Y, in metres.
+        #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
         half_height: f32,
+        /// Radius of the caps and the body, in metres.
+        #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
         radius: f32,
     },
     /// Triangle mesh of the entity's model (`x.glb#meshN` included).
@@ -218,22 +226,40 @@ pub enum JointKind {
     /// Rotates about `axis` (local to this body); with `limited`, the angle
     /// stays within `min..max` radians.
     Hinge {
+        /// Hinge axis, local to this body.
         #[reflect(remote = Vec3Reflect)]
         axis: Vec3,
+        /// Keep the angle within `min..max`.
         limited: bool,
+        /// Lower angle limit, in radians.
+        #[reflect(@EditHint { min: -f32::MAX, max: f32::MAX, speed: 0.01, suffix: "rad", decimals: 2 })]
         min: f32,
+        /// Upper angle limit, in radians.
+        #[reflect(@EditHint { min: -f32::MAX, max: f32::MAX, speed: 0.01, suffix: "rad", decimals: 2 })]
         max: f32,
     },
     /// Rotates freely about the anchor; with `limited`, the Y and Z swing
     /// stays within `cone_limit` radians.
-    Ball { limited: bool, cone_limit: f32 },
+    Ball {
+        /// Keep the swing within `cone_limit`.
+        limited: bool,
+        /// Largest Y and Z swing, in radians.
+        #[reflect(@EditHint { min: 0.0, max: std::f32::consts::PI, speed: 0.01, suffix: "rad", decimals: 2 })]
+        cone_limit: f32,
+    },
     /// Slides along `axis` (local to this body); with `limited`, the offset
     /// stays within `min..max` metres.
     Slider {
+        /// Slide axis, local to this body.
         #[reflect(remote = Vec3Reflect)]
         axis: Vec3,
+        /// Keep the offset within `min..max`.
         limited: bool,
+        /// Lowest offset, in metres.
+        #[reflect(@EditHint { min: -f32::MAX, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
         min: f32,
+        /// Highest offset, in metres.
+        #[reflect(@EditHint { min: -f32::MAX, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
         max: f32,
     },
 }
