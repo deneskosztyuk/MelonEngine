@@ -2386,6 +2386,11 @@ dependencies = [
 [[package]]
 name = "melon_manager"
 version = "0.1.0"
+dependencies = [
+ "melon_core",
+ "ron",
+ "serde",
+]
 
 [[package]]
 name = "melon_physics"
