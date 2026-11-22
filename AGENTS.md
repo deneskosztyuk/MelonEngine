@@ -21,6 +21,7 @@ in verbatim.
 | `crates/melon_test_editor` | Editor exe for the test game (`main.rs` picks `GameSource`: hot-reload dll or static plugin), embeds the icon (`build.rs`, `icon.rc`). Its empty `lib.rs` makes `just game` build the game dylib. The shape copied into generated projects' `<crate>_editor`. |
 | `crates/melon_manager` | Project Manager (`melon_manager`): the "MelonEngine Projects" window and the CLI (`cli.rs`). `store.rs` (`projects.ron`, rows), `validate.rs`, `template.rs` (new project), `launch.rs` (cargo child with log), `gui/` (`state.rs` = every list action, UI-free and tested; `list_view.rs` draws; `new_dialog.rs` = New project dialog; `mod.rs` = winit + wgpu surface + `EditorOverlay::run_ui`). Embeds the icon (`build.rs`, `icon.rc`). |
 | `crates/melon_host` | Library (`editor_main`, `run_player`, `GameSource`): winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). No render pass code. |
+| `assets` | Only what the engine itself needs: `branding/`, `shaders/`, `models/cube.glb` and `models/review/`. The Sich demo (scenes, environments, models, `config/`) lives in its own project repo, `../sich` (made with `melon_manager new`). |
 | `assets/models` | glTF models. `cube.glb` loads at startup. `review/` holds the snapshot scene's material test models (`grey_cube`, `material_spheres`, `normal_panel`, `emissive_cube`, `red_panel`, `green_panel`), written by `cargo run -p melon_render --example gen_review_assets` from the repo root; commit them when regenerated. |
 | `assets/shaders` | WGSL shaders, compiled in with `wgpu::include_wgsl!` (no runtime reload). Shared pieces are prepended with `concat!(include_str!(..))` (WGSL has no include): `mesh.wgsl` = `gi_common` + `ddgi_common` + `gi_ddgi` + `gi_ssgi` + `mesh`; `ddgi_update.wgsl` = `gi_common` + `ddgi_common` + it; `ssgi.wgsl` = `gi_common` + it. `clouds.wgsl` (own pipeline, the march) and `clouds_noise.wgsl` (compute, run once by `Clouds::build_noise`); `sky.wgsl` reads the cloud target (group 1). |
 
@@ -1036,7 +1037,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   Medium -> Medium, High and Max -> High, old quality files load as the default
   (serde). `cloud_params` (steps / light steps / block): Low 18 / 3 / 8,
   Medium 32 / 3 / 4, High 48 / 4 / 4. Clouds pass cost at 2880x1659 on the dev
-  GPU (release, min of 3, sun / roof view of the Sich scene, slow clock state):
+  GPU (release, min of 3, sun / roof view of the Sich scene (`../sich/assets/scenes/sich_demo.ron`), slow clock state):
   Low 0.52 / 0.45 ms, Medium 0.59 / 0.71 ms, High 0.70 / 0.87 ms ; after polish pass 2 (min of 3, base in
   parentheses) sun / roof / wide: Low 0.26 (0.30) / 0.34 (0.40) / 0.50 (0.62), Medium
   0.44 (0.50) / 0.58 (0.68) / 0.73 (0.98), High 0.53 (0.62) / 0.69 (0.86) / 0.83 (1.37); caps Low 0.5, Medium 0.8, High 1.0 ms. Off or coverage 0 runs no pass
@@ -1073,7 +1074,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   since a reset weighs `max(1 / n, HISTORY_BLEND = 0.15)` (a running mean, then
   an exponential one); its ray-start jitter (`pixel_jitter`, white hash +
   golden-ratio step per round) changes once per block^2 frames. Stability
-  (snapshot `--stability`, 1280x720 sky of the Sich scene, sRGB 0-255 over the
+  (snapshot `--stability`, 1280x720 sky of the Sich scene (`../sich/assets/scenes/sich_demo.ron`), sRGB 0-255 over the
   cloud pixels, still camera, after 8 rounds): mean 0.02-0.05, p99 1, max <= 19
   (before: mean 0.04-0.13, p99 1-2, max 31-37; the per-round jitter with a 0.3
   blend made every pixel step by up to 35 each round; a lower flat blend left
@@ -1128,7 +1129,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   through bloom);
   `--scene` renders a scene file through `Core::update` and `extract` (its
   `WorldEnvironment` included) from the given camera; quote a leading minus,
-  e.g. `--eye " -26,22,26"`;
+  e.g. `--eye " -26,22,26"`; the Sich demo scene is `--scene ../sich/assets/scenes/sich_demo.ron` (its own repo, with the models);
   `--quality` starts from that `RenderQuality` preset (default high), the
   other flags override it; `--ao-only` saves the SSAO term as a grey
   image; `--no-ao` turns `RenderQuality::ao` off; `--no-shadow` moves scene

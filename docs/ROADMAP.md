@@ -5,6 +5,8 @@ missing for a core 3D engine that can make and ship 3D games. Update this
 file when an item lands. Details of how each feature works live in
 `AGENTS.md`.
 
+Note: the Sich demo (scenes, environments, models, `config/`) moved to its own project repo, `../sich`, made with `melon_manager new`.
+
 Each roadmap item keeps its priority number (P1-P10): P1-P6 are the minimum
 to make any 3D game, P7-P9 are needed to ship one, P10 comes after.
 
@@ -144,7 +146,7 @@ Status marks:
 - 🟡 Post-processing: bloom, SSAO, ACES; no exposure control (auto or
   manual). The default look is hazy (bright horizon colour, fog 0.01,
   ambient 0.2); scenes set their own sun, sky, fog, AO, GI and bloom with a
-  `WorldEnvironment` component pointing at a `.env` asset (the Sich demo uses
+  `WorldEnvironment` component pointing at a `.env` asset (the Sich demo, now its own project repo `../sich`, uses
   a golden-hour one).
 - 🟡 Blended materials cast no shadows and take AO from the surface behind
   them; an HDR sky feeds GI misses as a two-colour approximation.

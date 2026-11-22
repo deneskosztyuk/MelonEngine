@@ -8,7 +8,7 @@ A from-scratch 3D game engine written in Rust.
 |---|---|
 | ![Thatched roofs and the well under a sky of volumetric clouds](docs/images/sich_sun_rooftops.jpg) | ![Looking up past a birch into the cloud layer, lit from behind](docs/images/sich_sky.jpg) |
 
-*The Sich village demo scene (`assets/scenes/sich_demo.ron`): DDGI, cascaded
+*The Sich village demo scene (`assets/scenes/sich_demo.ron` in the separate `sich` project): DDGI, cascaded
 sun shadows, SSAO, bloom and volumetric clouds, rendered with the snapshot
 example.*
 
