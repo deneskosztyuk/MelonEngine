@@ -223,14 +223,51 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   scene, despawn its entities (`load_scene` despawns entities with a
   `Transform`). Never call `World::clear_entities()`: in bevy 0.19 resources
   are entities, so it deletes them too.
+- **Inspector (property layer).** Every Inspector surface draws through
+  `property.rs`: `property_row` (label column 40%, revert arrow
+  `id.with("revert")` when the value differs from the owner's default, label
+  tooltip from the field's `///` doc, right-click menu `menu_copy` /
+  `menu_paste` / `menu_path` / `menu_revert`), `section` (foldable, "(N
+  changes)" when folded, `Option<Struct>` = "On" checkbox, header
+  `id.with("header")`) and `category_bar` (a component: ⋮ menu `id.with("menu")`
+  with Reset / Copy / Paste values / Remove). Callers push the field name onto
+  `Cx::path` around each row; `section` / `category_bar` bodies are `FnMut`
+  (a dry pass counts matching rows while filtering: draw only through rows
+  and sections there). Defaults come from `ReflectDefault` of the owner
+  (`reflect_partial_eq`; `None` = unchanged). Fold state is egui memory under
+  `Cx::fold_key` (entity `EditorId`), open by default. The Filter Properties
+  field (`"inspector_filter"`, text kept across selections) matches label or
+  path, force-opens sections and hides non-matching ones. Clipboard: in-app
+  buffer (type path + RON) plus `copy_text`; Paste needs the same type path.
+  Numbers are `spin_slider::SpinSlider` (fixed id `id.with("spin")`): scrub
+  with a 3 px dead zone, Shift x0.1, Ctrl rounds, Esc / right click restores;
+  a click types (`TextEdit`, arithmetic through `eval_expr`, invalid / NaN /
+  inf text = no change). It sets egui's drag id while scrubbing and uses a
+  real `TextEdit` while typing, so `History::track` (holds while a drag or
+  text focus is live) records one step per gesture; keep it so. A field gets
+  unit, range and speed from `#[reflect(@EditHint { .. })]` on any reflected
+  struct field (not enum payload fields); no hint = speed 0.01, 3 decimals
+  (ints 0.1); `WidgetKind` only for pickers. Rotation is Euler degrees in
+  YXZ everywhere (`inspect::rotation_ui`; the shown angles are cached in
+  egui memory `id.with("euler")` while the quaternion is unchanged, so a
+  scrub past 90 degrees does not flip). Vectors: `inspect::vector_ui` (Scale
+  has the `id.with("chain")` toggle; a zero axis is left alone). Header: name
+  field `"inspector_name"` (`History::rename`; an empty name keeps the old
+  one and warns in the status bar; typing is dropped when the selection
+  changes), `"inspector_no_match"` is the empty-filter line. Asset cards
+  (`.env`, `.mat`, import settings, the read-only Asset card) use the same
+  rows with `property::card_registry()` for copy / paste; they are not
+  undoable. Glyphs must exist in egui's default fonts (a test checks:
+  no `↩`, `⋮` or `🔗`). Add doc comments to new component fields (a test
+  requires them).
 - **Inspector enum editing (`inspect.rs`, `reflect_ui`).** A unit enum is a
   combo (`id.with("combo")`, options `id.with(variant)`). An enum with payload
   variants gets a variant combo (click id `id.with("variant")`, options
   `id.with(variant)`) and then only the active variant's fields, each
   `id.with(field)`; picking another variant builds it from default field
   values (`ReflectDefault` of each field type, zero for glam vectors; a
-  field type without a default makes the switch fail). `Option` keeps its
-  checkbox editor. Any new reflected enum with payloads needs no editor code.
+  field type without a default makes the switch fail). `Option<Struct>`
+  is a checkable section, other `Option`s keep a checkbox editor. Any new reflected enum with payloads needs no editor code.
 - **Editor panels.** A new panel is a variant of `layout::EditorTab` (title,
   `ALL`) plus a match arm in `EditorTabs::ui`. Colours and sizes come from
   `theme::colors` / `theme::sizes`, not literals. Log with `tracing`; INFO and
@@ -953,9 +990,9 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   cleared every UI frame). `AssetServer::refresh(path)` is `poll_changes`
   for one file: the card calls it after a save so the next update reads the
   new file. Editor: the `.env` card (`environment_card.rs`, also under a
-  `WorldEnvironment` in the Inspector) draws one section per field by
-  reflection, labels in sentence case, number fields from
-  `#[reflect(@EditHint { min, max, speed, suffix, decimals })]` (a drag value;
+  `WorldEnvironment` in the Inspector) draws one `property::section` per field by
+  reflection (only Sun and Sky start open), labels in sentence case, number fields from
+  `#[reflect(@EditHint { min, max, speed, suffix, decimals })]` (a `SpinSlider`;
   `melon_core::EditHint`), `Vec3` fields as `WidgetKind::HdrColor` (colour
   over its largest channel + intensity drag, so values above 1 survive;
   a picked colour is renormalised to largest channel 1 (`hdr_pick`) and only
