@@ -2349,6 +2349,7 @@ impl Editor {
                                 ping = file.clone();
                             }
                             let combo = egui::ComboBox::from_id_salt("inspector_mesh")
+                                .wrap_mode(egui::TextWrapMode::Truncate)
                                 .selected_text(model_label(current))
                                 .width(ui.available_width())
                                 .show_ui(ui, |ui| {
@@ -3691,9 +3692,12 @@ impl egui_dock::TabViewer for EditorTabs<'_> {
             EditorTab::Scene => self.editor.viewport_panel(self.world, ui),
             EditorTab::Hierarchy => self.editor.build_hierarchy(self.world, ui),
             EditorTab::Inspector => {
-                egui::ScrollArea::vertical()
+                let out = egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| self.editor.build_inspector(self.world, ui));
+                // Read by the fit tests: content wider than the panel is a bug.
+                let width = out.content_size.x;
+                ui.data_mut(|d| d.insert_temp(inspector_content_width_id(), width));
             }
             EditorTab::ContentBrowser => {
                 self.editor.content_shown = true;
@@ -3733,6 +3737,11 @@ impl egui_dock::TabViewer for EditorTabs<'_> {
         let scroll = *tab == layout::EditorTab::Hierarchy;
         [false, scroll]
     }
+}
+
+/// Where the Inspector tab leaves the width of its scrolled content.
+fn inspector_content_width_id() -> egui::Id {
+    egui::Id::new("inspector_content_width")
 }
 
 /// Fill the library-independent viewport input from egui. Buttons count as
@@ -6502,6 +6511,11 @@ Connections:  {
     /// Fail when a widget or a painted shape reaches past the panel's right
     /// edge, or a shape is cut by its own clip rect.
     fn assert_fits(h: &InspectorHarness, shapes: &[egui::epaint::ClippedShape], width: f32) {
+        let content: f32 = h
+            .ctx
+            .data(|d| d.get_temp(inspector_content_width_id()))
+            .expect("content width");
+        assert!(content <= width + 0.5, "{width}: content is {content} wide");
         let (right, id) = widest_right(&h.ctx);
         assert!(right <= width + 0.5, "{width}: widget {right} id {id:?}");
         for s in shapes {
@@ -6524,9 +6538,12 @@ Connections:  {
 
     #[test]
     fn inspector_fits_when_narrowed() {
+        const ENV: &str = "assets/demo/sich/a_really_quite_long_environment_name.env";
+        const PICKED: &str = "assets/demo/sich/another_long_named_file_for_the_selection.env";
+        const MAT: &str = "assets/demo/sich/materials/some_extremely_long_material_name_here.mat";
         let root = std::env::temp_dir().join(format!("melon_narrow_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::create_dir_all(root.join("assets/demo/sich")).unwrap();
         // Every section differs from its defaults: revert arrows show on each row.
         let mut env = melon_core::EnvironmentAsset::default();
         env.sun.elevation = 2.5;
@@ -6536,40 +6553,61 @@ Connections:  {
         env.clouds.coverage = 0.6;
         env.clouds.density = 0.2;
         env.clouds.wind_speed = 50.0;
-        env.save(&root.join("assets/a.env")).unwrap();
+        env.save(&root.join(ENV)).unwrap();
+        env.save(&root.join(PICKED)).unwrap();
         let mut world = melon_core::Core::new().world;
         world.insert_resource(AssetServer::new(root.clone()));
+        let carrier = || melon_core::WorldEnvironment {
+            environment: melon_core::AssetRef {
+                guid: String::new(),
+                path: ENV.to_string(),
+            },
+        };
+        // The first carrier drives the world; the selected one is inactive.
+        world.spawn((Name("Driver".to_string()), Transform::default(), carrier()));
+        let model: Handle<Model> = world
+            .resource_mut::<AssetServer>()
+            .load("assets/demo/sich/models/an_extremely_long_model_file_name_for_testing.glb");
+        let slot = melon_core::MaterialSlot {
+            guid: String::new(),
+            path: MAT.to_string(),
+        };
         let e = world
             .spawn((
-                Name("E".to_string()),
+                Name(
+                    "An_entity_named_with_a_really_very_long_name_that_goes_on_and_on".to_string(),
+                ),
                 Transform::default(),
+                model,
+                melon_core::MeshMaterials {
+                    parts: vec![slot.clone(), slot],
+                },
                 melon_core::Collider::default(),
                 melon_core::PointLight::default(),
                 melon_core::SpotLight::default(),
                 melon_core::RigidBody::default(),
                 melon_core::AudioSource::default(),
                 melon_core::Joint::default(),
-                melon_core::WorldEnvironment {
-                    environment: melon_core::AssetRef {
-                        guid: String::new(),
-                        path: "assets/a.env".to_string(),
-                    },
-                },
+                carrier(),
             ))
             .id();
         let mut h = InspectorHarness::new(world, e);
         h.editor.set_project_root(&root);
+        h.editor.content.select(Some(root.join(PICKED)));
         // A fresh context: the card caches a file it could not find.
         h.ctx = egui::Context::default();
-        let fold = egui::Id::new(("environment_card", "assets/a.env"));
-        for name in ["sun", "sky", "clouds"] {
-            let open = fold.with(egui::Id::new(("environment_section", name)));
-            h.ctx.data_mut(|d| d.insert_temp(open, true));
+        for path in [ENV, PICKED] {
+            let fold = egui::Id::new(("environment_card", path));
+            for name in ["sun", "sky", "clouds"] {
+                let open = fold.with(egui::Id::new(("environment_section", name)));
+                h.ctx.data_mut(|d| d.insert_temp(open, true));
+            }
         }
+        // Wide first, then narrow, in one context: a long text must not
+        // leave the layout wider than the panel.
         for width in [700.0, 420.0, 280.0] {
             let shapes = run_real_inspector(&mut h, width, 4);
-            let wind =
-                egui::Id::new(("environment_fields", "assets/a.env", "clouds")).with("wind_speed");
+            let wind = egui::Id::new(("environment_fields", ENV, "clouds")).with("wind_speed");
             assert!(h.has(wind), "the card is open");
             assert_fits(&h, &shapes, width);
         }

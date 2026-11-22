@@ -150,6 +150,7 @@ pub(crate) fn asset_field(
         choice_label(v, std::slice::from_ref(v))
     };
     let combo = egui::ComboBox::from_id_salt(id)
+        .wrap_mode(egui::TextWrapMode::Truncate)
         .selected_text(text)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
@@ -263,6 +264,7 @@ fn widget_ui(
             let v = value.try_downcast_mut::<u32>()?;
             let mut changed = false;
             egui::ComboBox::from_id_salt(id.with("combo"))
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(layers_summary(*v, names))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
@@ -283,6 +285,7 @@ fn widget_ui(
             let v = value.try_downcast_mut::<String>()?;
             let mut changed = false;
             egui::ComboBox::from_id_salt(id)
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(choice_label(v, choices))
                 .show_ui(ui, |ui| {
                     for choice in choices {
@@ -307,6 +310,7 @@ fn widget_ui(
                         current.clone()
                     };
                     let combo = egui::ComboBox::from_id_salt(id.with(i))
+                        .wrap_mode(egui::TextWrapMode::Truncate)
                         .selected_text(text)
                         .width(ui.available_width())
                         .truncate()
@@ -889,6 +893,7 @@ fn unit_enum_ui(ui: &mut egui::Ui, id: egui::Id, e: &mut dyn Enum, names: &[&str
     let current = e.variant_name().to_string();
     let mut picked = None;
     egui::ComboBox::from_id_salt(id.with("combo"))
+        .wrap_mode(egui::TextWrapMode::Truncate)
         .selected_text(&current)
         .show_ui(ui, |ui| {
             for &name in names {
@@ -915,6 +920,7 @@ fn variant_combo(
     let mut picked = None;
     ui.vertical(|ui| {
         let combo = egui::ComboBox::from_id_salt(id.with("combo"))
+            .wrap_mode(egui::TextWrapMode::Truncate)
             .selected_text(&current)
             .show_ui(ui, |ui| {
                 for name in info.variant_names() {

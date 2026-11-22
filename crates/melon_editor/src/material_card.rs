@@ -227,6 +227,7 @@ pub fn rows(
             };
             let mut picked = false;
             egui::ComboBox::from_id_salt("material_alpha_mode")
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(name.as_str())
                 .show_ui(ui, |ui| {
                     for mode in ["Opaque", "Mask", "Blend"] {
