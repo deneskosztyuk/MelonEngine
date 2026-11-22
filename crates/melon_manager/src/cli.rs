@@ -13,7 +13,7 @@ pub const ENGINE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 pub const USAGE: &str = "Usage: melon_manager [--projects-file <file>] <command>
   list [--json]
-  new <name> --dir <parent> [--no-folder] [--git] [--open] [--json]
+  new <name> --dir <parent> [--no-folder] [--no-git] [--open] [--json]
   import <path> [--json]
   remove <path|name>
   open <path|name>";
@@ -97,7 +97,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     }
     let allowed: &[&str] = match cmd {
         "list" | "import" => &["--json"],
-        "new" => &["--no-folder", "--git", "--open", "--json"],
+        "new" => &["--no-folder", "--no-git", "--open", "--json"],
         _ => &[],
     };
     if let Some(f) = flags.iter().find(|f| !allowed.contains(f)) {
@@ -117,7 +117,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             name: one("name")?,
             dir: dir.take().ok_or("new needs --dir <parent>.")?,
             folder: !flag("--no-folder"),
-            git: flag("--git"),
+            git: !flag("--no-git"),
             open: flag("--open"),
             json: flag("--json"),
         },
@@ -410,7 +410,7 @@ mod tests {
     }
 
     fn new_demo(dir: &Path) {
-        let line = format!("new Demo --dir {}", dir.join("games").display());
+        let line = format!("new Demo --no-git --dir {}", dir.join("games").display());
         std::fs::create_dir_all(dir.join("games")).unwrap();
         let (code, out, err) = go(dir, &line);
         assert_eq!(code, 0, "{err}");
@@ -423,12 +423,12 @@ mod tests {
         assert_eq!(p(""), Command::Gui);
         assert_eq!(p("list --json"), Command::List { json: true });
         assert_eq!(
-            p("new Demo --dir x --no-folder --git --open --json"),
+            p("new Demo --dir x --no-folder --no-git --open --json"),
             Command::New {
                 name: "Demo".into(),
                 dir: "x".into(),
                 folder: false,
-                git: true,
+                git: false,
                 open: true,
                 json: true
             }
@@ -439,7 +439,7 @@ mod tests {
                 name: "Demo".into(),
                 dir: "x".into(),
                 folder: true,
-                git: false,
+                git: true,
                 open: false,
                 json: false
             }
