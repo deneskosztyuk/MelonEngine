@@ -18,3 +18,10 @@ Thumbs.db
 
 # Packaged games (File > Build, just package).
 /Builds/
+
+# Local Fyrox checkout, kept as a reference only.
+/Fyrox/
+
+# Brainstorming companion scratch files, agent specs and plans.
+/.superpowers/
+/docs/superpowers/

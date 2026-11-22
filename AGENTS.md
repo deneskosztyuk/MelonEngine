@@ -3,6 +3,11 @@
 Guide for coding agents working on MelonEngine, a Rust 3D game engine.
 Current state and planned work: `docs/ROADMAP.md`.
 
+`Fyrox/` (gitignored) is a local clone of the Fyrox engine, kept as a
+reference only: read it to see how Fyrox solves a problem. Never edit it,
+build it, add it to the workspace or depend on it, and never copy its code
+in verbatim.
+
 ## Layout
 
 | Path | Role |
