@@ -57,6 +57,7 @@ impl BuildView {
 
     /// Polls the launch and says what the window should do about it.
     pub fn next(&mut self) -> Transition {
+        let was_running = self.phase == Phase::Running;
         self.phase = self.launch.poll().clone();
         match (&self.phase, self.target) {
             (Phase::Running, Target::Editor) if !self.hidden => {
@@ -69,6 +70,9 @@ impl BuildView {
             }
             // A crashed player has no banner (its copy is about the editor): show its log.
             (Phase::Exited { .. }, _) => Transition::ShowFailure,
+            (Phase::Cancelled, Target::Player) if was_running => {
+                Transition::ShowList(Some(format!("Stopped {}", self.name)))
+            }
             (Phase::Cancelled, _) => Transition::ShowList(Some("Open cancelled".into())),
             _ => Transition::Stay,
         }
@@ -76,6 +80,17 @@ impl BuildView {
 
     pub fn is_finished(&self) -> bool {
         matches!(self.phase, Phase::Exited { .. } | Phase::Cancelled)
+    }
+
+    /// "The editor for X closed unexpectedly (code n)." or the game's twin.
+    pub fn closed_text(&self, code: i32) -> String {
+        match self.target {
+            Target::Editor => format!(
+                "The editor for {} closed unexpectedly (code {code}).",
+                self.name
+            ),
+            Target::Player => format!("The game {} closed unexpectedly (code {code}).", self.name),
+        }
     }
 
     /// The log as shown: cargo's progress redraws dropped, colour codes stripped.
@@ -186,12 +201,7 @@ pub fn show_build(ui: &mut Ui, b: &mut BuildView, actions: &mut Vec<Action>) {
 /// The failure screen: the last lines with the first error marked, and the way out.
 pub fn show_failure(ui: &mut Ui, b: &BuildView, actions: &mut Vec<Action>) {
     let title = match b.phase {
-        Phase::Exited { code, ran: true } => {
-            format!(
-                "The editor for {} closed unexpectedly (code {code}).",
-                b.name
-            )
-        }
+        Phase::Exited { code, ran: true } => b.closed_text(code),
         _ => "Build failed".to_owned(),
     };
     ui.heading(RichText::new(title).color(colors::ERROR));
@@ -236,13 +246,7 @@ pub fn crash_banner(ui: &mut Ui, b: &BuildView, code: i32, actions: &mut Vec<Act
         .inner_margin(sizes::SPACING)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "The editor for {} closed unexpectedly (code {code}).",
-                        b.name
-                    ))
-                    .color(colors::ERROR),
-                );
+                ui.label(RichText::new(b.closed_text(code)).color(colors::ERROR));
                 if ui.button("Show log").clicked() {
                     actions.push(Action::ShowLog);
                 }
@@ -314,6 +318,35 @@ mod tests {
     #[test]
     fn cancel_returns_with_status() {
         let mut b = view(Target::Editor, vec![Phase::Cancelled]);
+        match b.next() {
+            Transition::ShowList(Some(s)) => assert_eq!(s, "Open cancelled"),
+            _ => panic!("expected ShowList"),
+        }
+    }
+
+    #[test]
+    fn closed_text_names_editor_or_game() {
+        let e = view(Target::Editor, vec![]);
+        let p = view(Target::Player, vec![]);
+        assert_eq!(
+            e.closed_text(3),
+            "The editor for Alpha closed unexpectedly (code 3)."
+        );
+        assert_eq!(
+            p.closed_text(3),
+            "The game Alpha closed unexpectedly (code 3)."
+        );
+    }
+
+    #[test]
+    fn stopping_a_running_player_says_stopped() {
+        let mut b = view(Target::Player, vec![Phase::Running, Phase::Cancelled]);
+        b.next();
+        match b.next() {
+            Transition::ShowList(Some(s)) => assert_eq!(s, "Stopped Alpha"),
+            _ => panic!("expected ShowList"),
+        }
+        let mut b = view(Target::Player, vec![Phase::Cancelled]);
         match b.next() {
             Transition::ShowList(Some(s)) => assert_eq!(s, "Open cancelled"),
             _ => panic!("expected ShowList"),

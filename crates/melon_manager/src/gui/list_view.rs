@@ -130,7 +130,7 @@ fn toolbar(ui: &mut Ui, state: &ManagerState, actions: &mut Vec<Action>) {
         button(
             ui,
             "Open Folder",
-            "Show the project folder in the file manager",
+            "Show the project folder in Explorer",
             selected,
             Action::OpenFolder,
         );
