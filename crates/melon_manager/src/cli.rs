@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use melon_core::project::{ProjectFile, config_dir};
 
 use crate::launch::{Launch, Phase, Target};
-use crate::store::{ProjectList, read_row};
+use crate::store::{ProjectList, key, read_row};
 use crate::template::{NewProject, create_project};
 
 pub const ENGINE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -148,22 +148,11 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn same(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
-}
-
-/// The entry named by a path (when it exists) or else a case-insensitive name.
+/// The entry named by a path (also a missing folder) or else a case-insensitive name.
 fn resolve(list: &ProjectList, what: &str, engine_root: &Path) -> Result<usize, String> {
-    let by_path: Vec<usize> = if Path::new(what).exists() {
-        (0..list.entries.len())
-            .filter(|&i| same(&list.entries[i].path, Path::new(what)))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let by_path: Vec<usize> = (0..list.entries.len())
+        .filter(|&i| key(&list.entries[i].path) == key(Path::new(what)))
+        .collect();
     let found = if by_path.is_empty() {
         let want = what.to_lowercase();
         (0..list.entries.len())
@@ -258,7 +247,11 @@ pub fn run(cli: Cli, engine_root: &Path, out: &mut dyn Write, err: &mut dyn Writ
                 Ok(m) => m,
                 Err(e) => {
                     let _ = writeln!(err, "{e}");
-                    return 1;
+                    return if e.starts_with(crate::template::IO_FAILURE) {
+                        2
+                    } else {
+                        1
+                    };
                 }
             };
             if let Some(w) = &made.git_warning {
@@ -515,6 +508,36 @@ mod tests {
         assert_eq!(code, 0, "{err}");
         let (_, out, _) = go(&dir, "list --json");
         assert_eq!(out.trim(), "[]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_missing_project_by_path() {
+        let dir = temp("remove_missing");
+        new_demo(&dir);
+        let path = dir.join("games").join("Demo");
+        std::fs::remove_dir_all(&path).unwrap();
+        let (code, _, err) = go(&dir, &format!("remove {}", path.display()));
+        assert_eq!(code, 0, "{err}");
+        let (_, out, _) = go(&dir, "list --json");
+        assert_eq!(out.trim(), "[]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_exit_codes_split_user_error_and_failure() {
+        let dir = temp("new_codes");
+        let games = dir.join("games");
+        std::fs::create_dir_all(&games).unwrap();
+        let (code, _, _) = go(&dir, &format!("new fn --dir {}", games.display()));
+        assert_eq!(code, 1);
+        // A file where the temp folder must go: generation fails with an I/O error.
+        std::fs::write(games.join(".demo.creating"), "x").unwrap();
+        let (code, _, err) = go(
+            &dir,
+            &format!("new Demo --no-git --dir {}", games.display()),
+        );
+        assert_eq!(code, 2, "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

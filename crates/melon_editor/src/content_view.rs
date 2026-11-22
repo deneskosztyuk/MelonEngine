@@ -96,8 +96,6 @@ pub(crate) fn id_label(
     response
 }
 
-/// New Folder / Show in Explorer for a folder (right-click on a tree row
-/// or on empty space).
 /// One-line label no wider than `max_width`, ending with "…" when cut.
 fn fit_label(
     painter: &egui::Painter,
@@ -114,6 +112,8 @@ fn fit_label(
     painter.layout_job(job)
 }
 
+/// New Folder / Show in Explorer for a folder (right-click on a tree row
+/// or on empty space).
 fn folder_menu(ui: &mut egui::Ui, dir: &Path, actions: &mut Vec<Action>) {
     if ui.button("New Folder").clicked() {
         actions.push(Action::Request(BrowserRequest::NewFolder(
@@ -800,6 +800,7 @@ impl ContentBrowser {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn long_label_is_cut_with_an_ellipsis_and_a_short_one_is_not() {
         let ctx = egui::Context::default();
@@ -824,7 +825,6 @@ mod tests {
         });
     }
 
-    use super::*;
     use crate::content::{AssetDrag, BrowserRequest, ContentBrowser};
     use std::path::PathBuf;
 

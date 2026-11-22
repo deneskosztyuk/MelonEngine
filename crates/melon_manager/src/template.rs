@@ -30,6 +30,9 @@ pub struct Created {
 
 const ICON_RC: &str = include_str!("../template/editor/icon.rc");
 
+/// Start of the error text of a disk failure (the CLI exits 2 for it, 1 for a validation error).
+pub const IO_FAILURE: &str = "Could not create the project:";
+
 /// Writes the project into `<parent>/.<crate>.creating`, then moves it to its
 /// place; any failure removes the temp folder.
 pub fn create_project(req: &NewProject, engine_root: &Path) -> Result<Created, String> {
@@ -42,7 +45,7 @@ pub fn create_project(req: &NewProject, engine_root: &Path) -> Result<Created, S
     let result =
         generate(&temp, &req.name, &crate_name, engine_root).and_then(|()| install(&temp, &target));
     let _ = std::fs::remove_dir_all(&temp);
-    result.map_err(|e| format!("Could not create the project: {e:#}"))?;
+    result.map_err(|e| format!("{IO_FAILURE} {e:#}"))?;
     let git_warning = if req.git { init_git(&target) } else { None };
     Ok(Created {
         root: target,

@@ -67,6 +67,21 @@ const WINDOWS_RESERVED: &[&str] = &[
 const MAX_NAME_CHARS: usize = 40;
 const MAX_PATH_CHARS: usize = 200;
 
+/// Dependency keys of the generated workspace (`tracing`, `embed_resource`, ...), as crate names.
+/// A project crate of the same name would be a duplicate key in its `Cargo.toml`.
+fn template_dependency_names() -> Vec<String> {
+    include_str!("../template/Cargo.toml")
+        .split("[workspace.dependencies]")
+        .nth(1)
+        .and_then(|t| t.split("\n[").next())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('=').map(|(k, _)| k.trim()))
+        .filter(|k| !k.is_empty() && !k.contains("{{"))
+        .map(|k| k.replace('-', "_"))
+        .collect()
+}
+
 /// Checks a project name; returns its crate name (lowercase, `-` -> `_`).
 pub fn validate_name(name: &str) -> Result<String, String> {
     if name.is_empty() {
@@ -86,6 +101,7 @@ pub fn validate_name(name: &str) -> Result<String, String> {
     }
     let crate_name = name.to_ascii_lowercase().replace('-', "_");
     if KEYWORDS.contains(&crate_name.as_str())
+        || template_dependency_names().contains(&crate_name)
         || crate_name == "melon"
         || crate_name.starts_with("melon_")
     {
@@ -223,6 +239,16 @@ mod tests {
             "Melon-Y",
         ] {
             assert_eq!(name_err(n), m(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn name_clashing_with_template_dependency_is_reserved() {
+        for n in ["tracing", "embed_resource", "Embed-Resource"] {
+            assert_eq!(
+                name_err(n),
+                format!("“{n}” is reserved. Pick another name.")
+            );
         }
     }
 

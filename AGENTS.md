@@ -547,11 +547,11 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   with the `KeepOnSceneLoad` marker (and their children) survive a request
   (Unity's DontDestroyOnLoad; not saved in scenes); the editor's Play / Stop
   rebuilds do not keep them. The system runs `.before(update_actions_system)`.
-- **Player mode.** `melon_host::run_player(&GamePlugin)`, called by a
-  project's `<crate>_player` binary (`just play` in a project; the engine repo
-  has no player binary; `cargo check -p melon_host --no-default-features`
-  checks the player build), is the
-  player: no editor, game plugin linked statically (`core.add_plugin`),
+- **Player mode.** The player is `melon_host::run_player(&GamePlugin)`, called
+  by a project's `<crate>_player` binary (`just play` in a project). The engine
+  repo has no player binary; `cargo check -p melon_host --no-default-features`
+  checks the player build. It has no editor, the game plugin is linked
+  statically (`core.add_plugin`),
   `Playing` from frame 1, `GameInputGate` open, Esc is the game's, the
   cursor follows the `Cursor` resource (default free and visible; a game
   sets `*cursor = Cursor::locked()` for mouse look; the player applies it when
@@ -565,7 +565,9 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   applies the game's `Cursor` only while the game has input, and its own free
   cursor after Esc / Stop). A missing or broken startup scene logs an error
   and the game runs an empty world (exit 0). The project root is the executable's folder when
-  `game.pak` lies beside it, else the source tree. Features of `melon_host`:
+  `game.pak` lies beside it, else the current directory. Editor binaries take
+  `--project <dir>` (default: the current directory; `--play` starts playing,
+  `--package <out> [--no-build]` packages, see Packaging). Features of `melon_host`:
   `editor` (links `melon_editor`), `hot-reload` (implies `editor`); the
   editor with the game linked statically (no hot reload) is
   `melon_test_editor --no-default-features --features editor` (the
@@ -622,7 +624,10 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   `--projects-file <file>` first) runs without one. List file: `projects.ron` in
   `<config dir>/MelonEngine/` (`%APPDATA%`, else `$XDG_CONFIG_HOME`, else
   `$HOME/.config`), saved atomically; every save error shows in the status bar.
-  The exe writes `manager_path.txt` beside it for the editor. Window: own wgpu
+  At every start the exe writes its own path to `<config dir>/MelonEngine/manager_path.txt`
+  (the editor's return path, see Close Project). `Launch::spawn` sets
+  `MELON_MANAGER_EXE` for the cargo child; the editor then only exits on close and the
+  waiting manager reappears. Window: own wgpu
   surface (FIFO, no `melon_render`), egui through `EditorOverlay::run_ui`, redraw
   on events plus egui's repaint requests (`ControlFlow::Wait`; no frame pacing).
   Builds it starts use cores - 2 cargo jobs (at least 1) unless `CARGO_BUILD_JOBS` is set.
@@ -634,7 +639,18 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   arrows / Home / End / PageUp / PageDown move the selection, Ctrl+F focuses the
   filter, Esc clears it, Ctrl+D toggles the star, Del removes (status "Removed
   <name> from the list. Files were not deleted."), Open Folder opens Explorer.
-  Not built yet (later tasks): New Project, Import, Locate, Open, Run Game.
+  The window has New project, Import, Locate, Open (editor, hot reload), Run Game
+  (player), a build view with Cancel and a crash banner; `cli.rs` does the same through
+  the same `create_project`, `ProjectList` and `Launch`. The GUI reloads `projects.ron`
+  before each save and on focus (`reload_list`), so CLI edits made meanwhile survive.
+- **Project layout and testing engine changes.** A project (made by `melon_manager new`)
+  has `melon.project.ron` (name, crate name), `crates/<crate>` (game plugin),
+  `<crate>_editor` and `<crate>_player` (binaries), `assets/`, `config/` and a justfile
+  (`dev-run`, `game`, `run`, `play`, `package <out>`, `gate`, `test`); its `Cargo.toml`
+  holds path dependencies on this checkout (`{{engine}}` at creation). To test an engine
+  change: `melon_manager new <name> --dir <parent>` then `melon_manager open <name>`,
+  or `just dev-run` in the project; engine edits rebuild through the path dependency.
+  The template is `crates/melon_manager/template/` (its `AGENTS.md` is the project's).
 - **Light direction sign.** `Light::direction` is the direction light travels
   (from the light into the scene). Shaders want the opposite; pass
   `Light::to_light()`.

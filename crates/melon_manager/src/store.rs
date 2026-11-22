@@ -43,7 +43,7 @@ fn with_suffix(file: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Identity of a path: canonical when it exists, else absolute; lowercase on Windows.
-fn key(p: &Path) -> String {
+pub fn key(p: &Path) -> String {
     let c = std::fs::canonicalize(p)
         .or_else(|_| std::path::absolute(p))
         .unwrap_or_else(|_| p.to_path_buf());

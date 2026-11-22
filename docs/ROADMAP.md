@@ -128,7 +128,7 @@ Status marks:
 - 🧪 P9 Ship builds: player mode (no editor linked), Project Settings >
   Player (`config/player.ron`), `game.pak` asset pack (`.gltf` with external
   files supported), File > Build (cancel, remembered output folder, Open
-  Folder / Run) and packaging (moves to project justfiles: `just package <out>` in a project), FXC shaders and a static C
+  Folder / Run) and packaging (now in project justfiles: `just package <out>` in a project), FXC shaders and a static C
   runtime so the game runs without the Windows SDK, `--frames N` smoke run.
 
 ### Tooling & Agent-friendliness

@@ -1,2 +1,3 @@
-target/
-.melon/
+/target/
+/.melon/
+/Builds/

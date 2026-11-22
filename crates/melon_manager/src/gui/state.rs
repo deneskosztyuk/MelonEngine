@@ -141,6 +141,21 @@ impl ManagerState {
         }
     }
 
+    /// Adopts `projects.ron` as it is on disk (the CLI or another manager may have changed it),
+    /// keeping the GUI-owned sort. Call before every change that is then saved. A broken file or
+    /// a read-only list is left alone.
+    fn reload_list(&mut self) {
+        if self.list.read_only {
+            return;
+        }
+        let (mut disk, warning) = ProjectList::load(&self.projects_file);
+        if warning.is_none() {
+            disk.sort = self.list.sort;
+            self.list = disk;
+            self.refresh();
+        }
+    }
+
     /// Saves the list, then re-reads the rows. A failed save goes to the status line.
     fn changed(&mut self) {
         if let Err(e) = self.list.save(&self.projects_file) {
@@ -220,6 +235,7 @@ impl ManagerState {
                 return;
             }
         };
+        self.reload_list();
         if let Err(e) = self.list.add(folder) {
             self.status = Some(e);
             return;
@@ -241,6 +257,7 @@ impl ManagerState {
                 return;
             }
         };
+        self.reload_list();
         let mut other = self.list.clone();
         other.remove(old);
         if let Err(e) = other.add(folder) {
@@ -297,6 +314,7 @@ impl ManagerState {
             }
         };
         self.dialog = None;
+        self.reload_list();
         if let Err(e) = self.list.add(made.root) {
             self.status = Some(e);
             return;
@@ -395,6 +413,7 @@ impl ManagerState {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
+                    self.reload_list();
                     self.list.touch(&b.path, now);
                     self.changed();
                 }
@@ -483,6 +502,7 @@ impl ManagerState {
                 }
             }
             Action::Remove => {
+                self.reload_list();
                 let Some(row) = self.selected_row() else {
                     return;
                 };
@@ -498,6 +518,7 @@ impl ManagerState {
                 }
             }
             Action::ToggleFavourite => {
+                self.reload_list();
                 let Some(path) = self.selected.clone() else {
                     return;
                 };
@@ -507,10 +528,14 @@ impl ManagerState {
                 }
             }
             Action::SetSort(sort) => {
+                self.reload_list();
                 self.list.sort = sort;
                 self.changed();
             }
-            Action::Refresh => self.refresh(),
+            Action::Refresh => {
+                self.reload_list();
+                self.refresh();
+            }
             Action::Key(key, mods) => self.key(key, mods),
         }
     }
@@ -686,6 +711,43 @@ mod tests {
         assert!(ProjectList::load(&file).0.entries[0].favourite);
         s.apply(Action::Key(egui::Key::D, egui::Modifiers::COMMAND));
         assert!(!ProjectList::load(&file).0.entries[0].favourite);
+    }
+
+    /// A CLI-style add straight to the file, behind the state's back.
+    fn cli_add(file: &Path, name: &str) {
+        let dir = file.parent().unwrap().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        ProjectFile::new(name, "x").save(&dir).unwrap();
+        let (mut list, _) = ProjectList::load(file);
+        list.add(dir).unwrap();
+        list.save(file).unwrap();
+    }
+
+    #[test]
+    fn favourite_keeps_entries_added_by_the_cli() {
+        let (mut s, file) = state("lost_fav", &["Alpha"]);
+        cli_add(&file, "Beta");
+        let alpha = path_of(&s, "Alpha");
+        s.apply(Action::Select(alpha));
+        s.apply(Action::ToggleFavourite);
+        let saved = ProjectList::load(&file).0;
+        assert_eq!(saved.entries.len(), 2);
+        assert!(saved.entries[0].favourite);
+    }
+
+    #[test]
+    fn touch_after_launch_keeps_entries_added_by_the_cli() {
+        let (mut s, file) = launched(
+            "lost_touch",
+            Target::Editor,
+            vec![Phase::Running, Phase::Exited { code: 0, ran: true }],
+        );
+        cli_add(&file, "Beta");
+        s.tick();
+        s.tick();
+        let saved = ProjectList::load(&file).0;
+        assert_eq!(saved.entries.len(), 2);
+        assert!(saved.entries[0].last_opened.is_some());
     }
 
     #[test]

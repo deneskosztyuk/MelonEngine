@@ -18,9 +18,13 @@ engine itself (rendering, physics, audio, scenes, assets).
 File > Close Project (Ctrl+Shift+W) in the editor closes it and returns to the
 project manager.
 
-Engine crates are path dependencies on `{{engine}}`. Run cargo per package
+Engine crates are path dependencies on `{{engine}}`: edit the engine there and
+the next `just dev-run` rebuilds it. Run cargo per package
 (`-p {{crate}}_editor`, `-p {{crate}}_player --no-default-features`), not
-`--workspace`.
+`--workspace`. The editor binary takes `--project <dir>` (default: the current
+directory) and `--package <out> [--no-build]`; the player's root is the exe
+folder when `game.pak` lies beside it, else the current directory. The editor
+writes its log to `.melon/logs/editor.log`; `File > Build` writes `Builds/`.
 
 ## Commands
 
