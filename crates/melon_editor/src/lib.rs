@@ -973,13 +973,6 @@ impl Editor {
                     },
                 },
             );
-            widgets.insert(
-                "volume",
-                FieldWidget {
-                    label: Some("Volume (linear)".into()),
-                    kind: WidgetKind::Slider { min: 0.0, max: 1.0 },
-                },
-            );
         }
         if type_path == melon_core::PointLight::type_path()
             || type_path == melon_core::SpotLight::type_path()
@@ -6723,6 +6716,59 @@ Connections:  {
         let x = h.world.get::<Transform>(h.entity).unwrap().translation.x;
         assert_eq!(x, 0.0);
         assert_eq!(h.steps(), 0);
+    }
+
+    /// Every field of a registered component's struct, as `Type.field`
+    /// with its docs and `EditHint`.
+    fn component_fields() -> Vec<(String, Option<String>, Option<melon_core::EditHint>)> {
+        let world = melon_core::Core::new().world;
+        let registry = world.resource::<AppTypeRegistry>().read();
+        let mut out = Vec::new();
+        for info in melon_core::registered_components(&world) {
+            let Some(registration) = registry.get_with_type_path(info.type_path) else {
+                continue;
+            };
+            let melon_core::bevy_reflect::TypeInfo::Struct(s) = registration.type_info() else {
+                continue;
+            };
+            for field in s.iter() {
+                out.push((
+                    format!("{}.{}", info.display_name, field.name()),
+                    field.docs().map(str::to_string),
+                    field
+                        .custom_attributes()
+                        .get::<melon_core::EditHint>()
+                        .copied(),
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_registered_component_field_has_docs() {
+        let missing: Vec<String> = component_fields()
+            .into_iter()
+            .filter(|(_, docs, _)| docs.as_deref().is_none_or(|d| d.trim().is_empty()))
+            .map(|(name, ..)| name)
+            .collect();
+        assert!(missing.is_empty(), "no docs: {missing:?}");
+    }
+
+    #[test]
+    fn spot_and_point_light_fields_have_units() {
+        let fields = component_fields();
+        let hint = |name: &str| {
+            fields
+                .iter()
+                .find(|(n, ..)| n == name)
+                .unwrap_or_else(|| panic!("no field {name}"))
+                .2
+        };
+        for light in ["Point Light", "Spot Light"] {
+            let range = hint(&format!("{light}.range")).expect("range hint");
+            assert_eq!(range.suffix, "m");
+        }
     }
 
     #[test]

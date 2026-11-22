@@ -171,6 +171,7 @@ impl MaterialSlot {
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Component, Default)]
 pub struct MeshMaterials {
+    /// One material per model part (empty slot = the glTF material).
     pub parts: Vec<MaterialSlot>,
 }
 

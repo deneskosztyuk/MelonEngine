@@ -5,15 +5,19 @@ use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::EditHint;
 use crate::reflect::{QuatReflect, Vec3Reflect};
 
 #[derive(Component, Reflect, Debug, Clone, Copy, Serialize, Deserialize)]
 #[reflect(Component, Default)]
 pub struct Transform {
+    /// Position in metres, relative to the parent.
     #[reflect(remote = Vec3Reflect)]
     pub translation: Vec3,
+    /// Orientation, shown as Euler degrees (order YXZ).
     #[reflect(remote = QuatReflect)]
     pub rotation: Quat,
+    /// Scale per axis, relative to the parent.
     #[reflect(remote = Vec3Reflect)]
     pub scale: Vec3,
 }
@@ -79,6 +83,8 @@ pub struct Name(pub String);
 #[derive(Component, Reflect, Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[reflect(Component, Default)]
 pub struct Aabb {
+    /// Half the box size along each axis, in metres.
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
     #[reflect(remote = Vec3Reflect)]
     pub half_extents: Vec3,
 }

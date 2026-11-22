@@ -12,6 +12,7 @@ use bevy_ecs::resource::Resource;
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use glam::{Quat, Vec3};
 
+use crate::EditHint;
 use crate::reflect::{ReflectVariantDefaults, VariantDefaults, Vec3Reflect};
 
 #[derive(Reflect, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,14 +31,25 @@ pub enum RigidBodyKind {
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component, Default)]
 pub struct RigidBody {
+    /// Dynamic is moved by forces, Fixed never moves, Kinematic follows its `Transform`.
     pub kind: RigidBodyKind,
     /// Total mass in kg; 0 takes it from the colliders' volume.
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.1, suffix: "kg", decimals: 2 })]
     pub mass: f32,
+    /// Slows linear motion (per second).
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.01, suffix: "", decimals: 3 })]
     pub linear_damping: f32,
+    /// Slows rotation (per second).
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.01, suffix: "", decimals: 3 })]
     pub angular_damping: f32,
+    /// Multiplies the world gravity for this body.
+    #[reflect(@EditHint { min: f32::MIN, max: f32::MAX, speed: 0.01, suffix: "", decimals: 3 })]
     pub gravity_scale: f32,
+    /// Keeps the body from turning about the world X axis.
     pub lock_rotation_x: bool,
+    /// Keeps the body from turning about the world Y axis.
     pub lock_rotation_y: bool,
+    /// Keeps the body from turning about the world Z axis.
     pub lock_rotation_z: bool,
     /// Continuous collision detection (fast bodies do not tunnel).
     pub ccd: bool,
@@ -107,8 +119,13 @@ impl VariantDefaults for ColliderShape {
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component, Default)]
 pub struct Collider {
+    /// The collision shape (sizes in metres, scaled by the entity's world scale).
     pub shape: ColliderShape,
+    /// Sliding resistance, 0 (ice) to 1 (rubber).
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.01, suffix: "", decimals: 3 })]
     pub friction: f32,
+    /// Bounciness, 0 (none) to 1 (full).
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.01, suffix: "", decimals: 3 })]
     pub restitution: f32,
     /// A trigger: reports overlaps, never pushes.
     pub sensor: bool,
@@ -138,12 +155,16 @@ impl Default for Collider {
 #[reflect(Component, Default)]
 pub struct CharacterController {
     /// Gap kept between the collider and what it touches (metres).
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.005, suffix: "m", decimals: 3 })]
     pub offset: f32,
     /// Steepest slope that can be climbed, in degrees.
+    #[reflect(@EditHint { min: 0.0, max: 90.0, speed: 0.5, suffix: "°", decimals: 1 })]
     pub max_slope: f32,
     /// Highest step that is walked over automatically (metres, 0 = off).
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
     pub max_step_height: f32,
     /// Distance the character is pulled down to stay on the ground (metres, 0 = off).
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
     pub snap_to_ground: f32,
     #[reflect(ignore)]
     /// The pending move (set it with `move_by`).
@@ -247,10 +268,14 @@ impl VariantDefaults for JointKind {
 #[derive(Component, Reflect, Debug, Clone, PartialEq)]
 #[reflect(Component, Default)]
 pub struct Joint {
+    /// The motion the joint allows.
     pub kind: JointKind,
+    /// Pivot on this body, in metres (local to it).
+    #[reflect(@EditHint { min: f32::MIN, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 3 })]
     #[reflect(remote = Vec3Reflect)]
     pub anchor: Vec3,
     /// Anchor in the ancestor body's space (world space with no ancestor body).
+    #[reflect(@EditHint { min: f32::MIN, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 3 })]
     #[reflect(remote = Vec3Reflect)]
     pub parent_anchor: Vec3,
     /// Keep the pair where it is when the joint is made: `anchor` is the pivot on
