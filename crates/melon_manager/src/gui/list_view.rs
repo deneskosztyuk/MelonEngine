@@ -13,9 +13,10 @@ const LEFT_SHARE: f32 = 0.6;
 /// Width of the empty state's two buttons, to centre them.
 const EMPTY_BUTTONS_WIDTH: f32 = 190.0;
 
-const NEW_TIP: &str = "Create a new project (Ctrl+N)";
-const IMPORT_TIP: &str = "Add a project folder you already have (Ctrl+I)";
-const LOCATE_TIP: &str = "Pick the folder where this project is now";
+const NEW_TIP: &str = "Create a new game project (Ctrl+N)";
+const IMPORT_TIP: &str = "Add an existing project folder (Ctrl+I)";
+const LOCATE_TIP: &str = "Point to the project's new folder";
+const REMOVE_TIP: &str = "Remove from this list. Files stay on disk (Del)";
 
 pub fn show(ui: &mut Ui, state: &mut ManagerState) {
     let keys: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
@@ -103,12 +104,7 @@ fn toolbar(ui: &mut Ui, state: &ManagerState, actions: &mut Vec<Action>) {
             Action::OpenFolder,
         );
         ui.separator();
-        button(
-            ui,
-            "Remove from list",
-            "Remove from the list (Del). Files are not deleted.",
-            Action::Remove,
-        );
+        button(ui, "Remove from list", REMOVE_TIP, Action::Remove);
     });
 }
 
@@ -189,8 +185,14 @@ fn empty_state(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>)
                     actions.push(Action::Import);
                 }
             });
+            ui.add_space(sizes::SPACING);
+            ui.label(
+                RichText::new("Projects are folders with a melon.project.ron file.")
+                    .small()
+                    .color(colors::TEXT_MUTED),
+            );
         } else {
-            ui.label(format!("No projects match \"{}\".", state.filter));
+            ui.label(format!("No projects match “{}”.", state.filter));
             if ui.button("Clear filter").clicked() {
                 state.filter.clear();
             }
@@ -271,11 +273,7 @@ fn row(
     let mut right = rect.right() - sizes::SPACING;
     if r.missing {
         let buttons = [
-            (
-                "Remove",
-                "Remove from the list (Del). Files are not deleted.",
-                Action::Remove,
-            ),
+            ("Remove from list", REMOVE_TIP, Action::Remove),
             ("Locate", LOCATE_TIP, Action::Locate),
         ];
         for (label, tip, action) in buttons {

@@ -110,7 +110,20 @@ pub fn target_dir(parent: &Path, name: &str, create_folder: bool) -> PathBuf {
 
 /// Checks the target folder, first failure wins.
 pub fn validate_location(target: &Path, engine_root: &Path) -> Result<(), String> {
-    if !target.parent().is_some_and(Path::is_dir) {
+    check_location(target, engine_root, false)
+}
+
+/// Like `validate_location`, but a missing parent is fine (the caller makes it); every other rule applies.
+pub fn validate_location_creating_parent(target: &Path, engine_root: &Path) -> Result<(), String> {
+    check_location(target, engine_root, true)
+}
+
+fn check_location(
+    target: &Path,
+    engine_root: &Path,
+    parent_may_be_missing: bool,
+) -> Result<(), String> {
+    if !parent_may_be_missing && !target.parent().is_some_and(Path::is_dir) {
         return Err("That folder does not exist.".into());
     }
     let not_empty = match target.read_dir() {

@@ -6,7 +6,9 @@ use egui::{Button, Modal, RichText, Ui};
 use melon_editor::theme::{colors, sizes};
 
 use super::state::{Action, ManagerState};
-use crate::validate::{target_dir, validate_location, validate_name};
+use crate::validate::{
+    target_dir, validate_location, validate_location_creating_parent, validate_name,
+};
 
 pub struct NewDialog {
     pub name: String,
@@ -51,12 +53,14 @@ impl NewDialog {
         self.error = None;
         self.preview = validate_name(&self.name).and_then(|_| {
             let target = target_dir(&self.parent, &self.name, self.create_folder);
-            match validate_location(&target, engine_root) {
-                Ok(()) => Ok(target),
-                // The default folder is made by Create; Create checks every rule again.
-                Err(_) if self.parent == self.default_parent && !self.parent.exists() => Ok(target),
-                Err(e) => Err(e),
-            }
+            // The default folder is made by Create, so only its absence is excused.
+            let missing_default = self.parent == self.default_parent && !self.parent.exists();
+            let checked = if missing_default {
+                validate_location_creating_parent(&target, engine_root)
+            } else {
+                validate_location(&target, engine_root)
+            };
+            checked.map(|()| target)
         });
     }
 }
@@ -160,5 +164,29 @@ mod tests {
         d.update_preview(engine);
         assert_eq!(d.preview, Ok(parent.clone()));
         let _ = std::fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn missing_default_parent_still_checks_other_rules() {
+        let base = std::env::temp_dir().join(format!("melon_defmissing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let parent = base.join("MelonProjects");
+        let engine = Path::new("/nonexistent_engine_root");
+        let mut d = NewDialog::new(parent.clone(), engine);
+        d.name = "Fine".into();
+        d.update_preview(engine);
+        assert_eq!(d.preview, Ok(parent.join("Fine")));
+        d.name = "a".repeat(40);
+        d.parent = base.join("x".repeat(200));
+        d.default_parent = d.parent.clone();
+        d.update_preview(engine);
+        assert!(d.preview.is_err(), "{:?}", d.preview);
+        // Inside the engine folder: still refused.
+        d.parent = base.join("MelonProjects");
+        d.default_parent = d.parent.clone();
+        d.update_preview(&base);
+        assert!(d.preview.is_err(), "{:?}", d.preview);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

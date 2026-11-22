@@ -129,12 +129,20 @@ impl ManagerState {
 
     /// Runs a folder picker on a thread (the UI never blocks); `poll_pick` collects it.
     fn start_pick(&mut self, kind: PickKind, start: Option<PathBuf>) {
+        let title = match kind {
+            PickKind::Import => Some("Import project"),
+            PickKind::Locate(_) => Some("Locate project"),
+            PickKind::Browse => None,
+        };
         if self.pick.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new();
+            if let Some(title) = title {
+                dialog = dialog.set_title(title);
+            }
             if let Some(dir) = start.filter(|d| d.is_dir()) {
                 dialog = dialog.set_directory(dir);
             }
@@ -183,6 +191,7 @@ impl ManagerState {
             return;
         }
         self.show_new_entry();
+        self.status = None;
         self.changed();
         if self.status.is_none() {
             self.status = Some(format!("Added {}", file.name));
@@ -209,6 +218,7 @@ impl ManagerState {
             e.path = new.clone();
         }
         self.selected = Some(new);
+        self.status = None;
         self.changed();
         if self.status.is_none() {
             self.status = Some(format!("Located {}", file.name));
@@ -258,6 +268,7 @@ impl ManagerState {
         }
         self.list.default_parent = Some(parent);
         self.show_new_entry();
+        self.status = None;
         self.changed();
         // A save error from `changed` stays on the status line.
         if self.status.is_none() {
@@ -638,6 +649,19 @@ mod tests {
         let saved = ProjectList::load(&file).0;
         assert_eq!(saved.entries.len(), 1);
         assert_eq!(saved.default_parent, Some(parent));
+    }
+
+    #[test]
+    fn enter_create_replaces_leftover_status() {
+        let (mut s, parent, _) = fresh("stale");
+        s.status = Some("Removed Old from the list. Files were not deleted.".into());
+        s.apply(Action::NewProject);
+        let d = s.dialog.as_mut().unwrap();
+        d.parent = parent;
+        d.name = "Hello".into();
+        s.status = Some("stale".into());
+        key(&mut s, egui::Key::Enter);
+        assert!(s.status.as_deref().unwrap().starts_with("Created Hello"));
     }
 
     #[test]
