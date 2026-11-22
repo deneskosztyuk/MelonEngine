@@ -6458,21 +6458,97 @@ Connections:  {
         })
     }
 
+    /// Draw the Inspector `frames` times at `width` the way the editor does:
+    /// real theme, the real tab inside the dock area. Returns the last
+    /// pass's painted shapes.
+    fn run_real_inspector(
+        h: &mut InspectorHarness,
+        width: f32,
+        frames: usize,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        theme::apply(&h.ctx);
+        let mut shapes = Vec::new();
+        for _ in 0..frames {
+            h.time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 400.0),
+                )),
+                time: Some(h.time),
+                ..Default::default()
+            };
+            let mut dock = egui_dock::DockState::new(vec![layout::EditorTab::Inspector]);
+            let (editor, world) = (&mut h.editor, &mut h.world);
+            shapes = h
+                .ctx
+                .run_ui(input, |ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(theme::colors::CHROME))
+                        .show(ui, |ui| {
+                            let style = egui_dock::Style::from_egui(ui.style());
+                            egui_dock::DockArea::new(&mut dock)
+                                .style(style)
+                                .show_leaf_close_all_buttons(false)
+                                .show_leaf_collapse_buttons(false)
+                                .show_inside(ui, &mut EditorTabs { editor, world });
+                        });
+                })
+                .shapes;
+        }
+        shapes
+    }
+
+    /// Fail when a widget or a painted shape reaches past the panel's right
+    /// edge, or a shape is cut by its own clip rect.
+    fn assert_fits(h: &InspectorHarness, shapes: &[egui::epaint::ClippedShape], width: f32) {
+        let (right, id) = widest_right(&h.ctx);
+        assert!(right <= width + 0.5, "{width}: widget {right} id {id:?}");
+        for s in shapes {
+            let r = s.shape.visual_bounding_rect();
+            if !r.is_positive() {
+                continue;
+            }
+            assert!(
+                r.right() <= width + 0.5,
+                "{width}: shape {r:?} {:?}",
+                s.shape
+            );
+            assert!(
+                r.right() <= s.clip_rect.right() + 0.5,
+                "{width}: shape {r:?} cut by clip {:?}",
+                s.clip_rect
+            );
+        }
+    }
+
     #[test]
     fn inspector_fits_when_narrowed() {
         let root = std::env::temp_dir().join(format!("melon_narrow_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("assets")).unwrap();
-        melon_core::EnvironmentAsset::default()
-            .save(&root.join("assets/a.env"))
-            .unwrap();
+        // Every section differs from its defaults: revert arrows show on each row.
+        let mut env = melon_core::EnvironmentAsset::default();
+        env.sun.elevation = 2.5;
+        env.sun.azimuth = -135.0;
+        env.sky.texture_intensity = 2.0;
+        env.fog.density = 0.05;
+        env.clouds.coverage = 0.6;
+        env.clouds.density = 0.2;
+        env.clouds.wind_speed = 50.0;
+        env.save(&root.join("assets/a.env")).unwrap();
         let mut world = melon_core::Core::new().world;
         world.insert_resource(AssetServer::new(root.clone()));
         let e = world
             .spawn((
                 Name("E".to_string()),
                 Transform::default(),
+                melon_core::Collider::default(),
                 melon_core::PointLight::default(),
+                melon_core::SpotLight::default(),
+                melon_core::RigidBody::default(),
+                melon_core::AudioSource::default(),
+                melon_core::Joint::default(),
                 melon_core::WorldEnvironment {
                     environment: melon_core::AssetRef {
                         guid: String::new(),
@@ -6486,33 +6562,16 @@ Connections:  {
         // A fresh context: the card caches a file it could not find.
         h.ctx = egui::Context::default();
         let fold = egui::Id::new(("environment_card", "assets/a.env"));
-        for name in ["sun", "clouds"] {
+        for name in ["sun", "sky", "clouds"] {
             let open = fold.with(egui::Id::new(("environment_section", name)));
             h.ctx.data_mut(|d| d.insert_temp(open, true));
         }
-        for width in [420.0, 220.0, 200.0] {
-            for _ in 0..4 {
-                h.time += 0.05;
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 900.0),
-                    )),
-                    time: Some(h.time),
-                    ..Default::default()
-                };
-                let (editor, world) = (&mut h.editor, &mut h.world);
-                let _ = h.ctx.run_ui(input, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| editor.build_inspector(world, ui));
-                });
-            }
+        for width in [700.0, 420.0, 280.0] {
+            let shapes = run_real_inspector(&mut h, width, 4);
             let wind =
                 egui::Id::new(("environment_fields", "assets/a.env", "clouds")).with("wind_speed");
             assert!(h.has(wind), "the card is open");
-            let (right, id) = widest_right(&h.ctx);
-            assert!(right <= width + 0.5, "{width}: {right} id {id:?}");
+            assert_fits(&h, &shapes, width);
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -6541,26 +6600,9 @@ Connections:  {
             ))
             .id();
         let mut h = InspectorHarness::new(world, e);
-        for width in [420.0, 220.0, 200.0] {
-            for _ in 0..4 {
-                h.time += 0.05;
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(width, 900.0),
-                    )),
-                    time: Some(h.time),
-                    ..Default::default()
-                };
-                let (editor, world) = (&mut h.editor, &mut h.world);
-                let _ = h.ctx.run_ui(input, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| editor.build_inspector(world, ui));
-                });
-            }
-            let (right, id) = widest_right(&h.ctx);
-            assert!(right <= width + 0.5, "{width}: {right} id {id:?}");
+        for width in [420.0, 280.0] {
+            let shapes = run_real_inspector(&mut h, width, 4);
+            assert_fits(&h, &shapes, width);
             let card = card_id::<melon_core::Collider>();
             let x = |id: egui::Id| h.ctx.read_response(id).expect("editor").rect.left();
             let (radius, friction) = (
