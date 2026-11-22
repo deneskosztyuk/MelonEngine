@@ -6878,6 +6878,47 @@ Connections:  {
         assert_eq!(h.steps(), 0);
     }
 
+    #[test]
+    #[ignore = "bug: a number being typed survives a selection change (ids carry no entity), so the next Enter / blur commits it to the newly selected entity; spin_slider.rs State in egui memory"]
+    fn number_typed_before_selection_change_never_lands_on_new_entity() {
+        let mut h = entity_with(Spin);
+        let a = h.entity;
+        let b = spawn_b(&mut h, Spin);
+        h.type_into(position_x(), vec![text("9")]);
+        h.select(b);
+        h.frame(vec![InspectorHarness::key(egui::Key::Enter)]);
+        frames(&mut h, 3);
+        assert_eq!(
+            h.world.get::<Transform>(b).unwrap().translation.x,
+            0.0,
+            "landed on B"
+        );
+        assert_eq!(h.world.get::<Transform>(a).unwrap().translation.x, 0.0);
+    }
+
+    #[test]
+    #[ignore = "bug: a scrub in progress survives a selection change the same way (state keyed by id without entity)"]
+    fn selection_change_mid_scrub_does_not_move_new_entity() {
+        let mut h = entity_with(Spin);
+        let b = spawn_b(&mut h, Spin);
+        let start = h.center(position_x());
+        h.frame(vec![egui::Event::PointerMoved(start)]);
+        h.frame(vec![InspectorHarness::pointer_button(start, true)]);
+        let mut pos = start;
+        for _ in 0..3 {
+            pos.x += 8.0;
+            h.frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        h.select(b);
+        for _ in 0..3 {
+            pos.x += 8.0;
+            h.frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        h.frame(vec![InspectorHarness::pointer_button(pos, false)]);
+        frames(&mut h, 3);
+        assert_eq!(h.world.get::<Transform>(b).unwrap().translation.x, 0.0);
+    }
+
     /// Every field of a registered component's struct, as `Type.field`
     /// with its docs and `EditHint`.
     fn component_fields() -> Vec<(String, Option<String>, Option<melon_core::EditHint>)> {
