@@ -8,6 +8,7 @@ use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use glam::Vec3;
 
+use crate::EditHint;
 use crate::reflect::Vec3Reflect;
 
 /// An omnidirectional light. Radiance at distance `d` is
@@ -17,10 +18,14 @@ use crate::reflect::Vec3Reflect;
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
 #[reflect(Component, Default)]
 pub struct PointLight {
+    /// Linear light colour.
     #[reflect(remote = Vec3Reflect)]
     pub color: Vec3,
+    /// Radiant intensity; radiance falls with the square of the distance.
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.1, suffix: "", decimals: 2 })]
     pub intensity: f32,
     /// Metres; beyond it the light adds nothing.
+    #[reflect(@EditHint { min: 0.01, max: f32::MAX, speed: 0.1, suffix: "m", decimals: 2 })]
     pub range: f32,
     /// Casts shadows (the renderer shadows the nearest few, see
     /// `RenderQuality::shadowed_lights`).
@@ -43,12 +48,21 @@ impl Default for PointLight {
 #[derive(Component, Reflect, Debug, Clone, Copy, PartialEq)]
 #[reflect(Component, Default)]
 pub struct SpotLight {
+    /// Linear light colour.
     #[reflect(remote = Vec3Reflect)]
     pub color: Vec3,
+    /// Radiant intensity; radiance falls with the square of the distance.
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.1, suffix: "", decimals: 2 })]
     pub intensity: f32,
+    /// Metres; beyond it the light adds nothing.
+    #[reflect(@EditHint { min: 0.01, max: f32::MAX, speed: 0.1, suffix: "m", decimals: 2 })]
     pub range: f32,
+    /// Full strength inside this angle (radians from the axis).
     pub inner_angle: f32,
+    /// Fades to 0 at this angle (radians from the axis).
     pub outer_angle: f32,
+    /// Casts shadows (the renderer shadows the nearest few, see
+    /// `RenderQuality::shadowed_lights`).
     pub cast_shadows: bool,
 }
 

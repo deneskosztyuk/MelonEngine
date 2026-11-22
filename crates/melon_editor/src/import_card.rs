@@ -4,7 +4,10 @@
 
 use std::path::Path;
 
-use melon_core::ImportSettings;
+use melon_core::{EditHint, ImportSettings};
+
+use crate::inspect::{bool_row, float_row};
+use crate::property::{Cx, card_registry, section};
 
 /// Where the card keeps the edits of `path` until Apply or Revert.
 pub(crate) fn memory_id(path: &Path) -> egui::Id {
@@ -27,46 +30,105 @@ pub(crate) fn has_settings(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
 }
 
+/// The row's fixed id; also sets the property path (`ImportSettings.<name>`).
+fn at(cx: &mut Cx, name: &str) -> egui::Id {
+    cx.path = format!("ImportSettings.{name}");
+    egui::Id::new(("import_row", name))
+}
+
 /// Draw the card of the model file `path`.
-pub(crate) fn show(ui: &mut egui::Ui, fills: &mut [egui::Color32; 2], path: &Path) {
+pub(crate) fn show(ui: &mut egui::Ui, path: &Path) {
+    const SCALE: EditHint = EditHint {
+        min: 0.0001,
+        max: 100_000.0,
+        speed: 0.01,
+        suffix: "",
+        decimals: 4,
+    };
     let memory = memory_id(path);
     let saved = ImportSettings::read(path);
     let mut edited: ImportSettings = ui.data(|d| d.get_temp(memory)).unwrap_or(saved);
+    let default = ImportSettings::default();
     let (mut apply, mut revert) = (false, false);
-    crate::inspector_card(ui, fills, "Import Settings", |ui| {
-        ui.label("Scale");
-        ui.add(
-            egui::DragValue::new(&mut edited.scale)
-                .speed(0.01)
-                .range(0.0001..=100_000.0)
-                .max_decimals(4),
-        )
-        .on_hover_text("Multiplies the model after the unit conversion");
-        ui.end_row();
-        ui.label("Use file units");
-        ui.checkbox(&mut edited.use_file_units, "")
-            .on_hover_text("Off: the file's numbers are metres");
-        ui.end_row();
-        ui.label("Forward flip");
-        ui.checkbox(&mut edited.forward_flip, "")
-            .on_hover_text("Turn the model 180 degrees about Y");
-        ui.end_row();
-        ui.label("Normal Y flip");
-        ui.checkbox(&mut edited.normal_y_flip, "")
-            .on_hover_text("Invert the green channel of normal maps (DirectX)");
-        ui.end_row();
-        let dirty = edited != saved;
-        ui.label("");
-        ui.horizontal(|ui| {
-            let button = ui.add_enabled(dirty, egui::Button::new("Apply"));
-            ui.interact(button.rect, apply_id(path), egui::Sense::hover());
-            apply = button.clicked();
-            let button = ui.add_enabled(dirty, egui::Button::new("Revert"));
-            ui.interact(button.rect, revert_id(path), egui::Sense::hover());
-            revert = button.clicked();
-        });
-        ui.end_row();
-    });
+    let fold_key = egui::Id::new(("import_card", path));
+    let mut cx = Cx::new(card_registry(), "", "ImportSettings", fold_key);
+    let changes = [
+        edited.scale != default.scale,
+        edited.use_file_units != default.use_file_units,
+        edited.forward_flip != default.forward_flip,
+        edited.normal_y_flip != default.normal_y_flip,
+    ]
+    .into_iter()
+    .filter(|&c| c)
+    .count();
+    section(
+        ui,
+        &mut cx,
+        egui::Id::new(("import_section", path)),
+        "Import Settings",
+        changes,
+        None,
+        |ui, cx| {
+            let id = at(cx, "scale");
+            let doc = "Multiplies the model after the unit conversion";
+            float_row(
+                ui,
+                cx,
+                id,
+                "Scale",
+                Some(doc),
+                &mut edited.scale,
+                default.scale,
+                &SCALE,
+            );
+            let id = at(cx, "use_file_units");
+            let doc = "Off: the file's numbers are metres";
+            let units = &mut edited.use_file_units;
+            bool_row(
+                ui,
+                cx,
+                id,
+                "Use file units",
+                Some(doc),
+                units,
+                default.use_file_units,
+            );
+            let id = at(cx, "forward_flip");
+            let doc = "Turn the model 180 degrees about Y";
+            let flip = &mut edited.forward_flip;
+            bool_row(
+                ui,
+                cx,
+                id,
+                "Forward flip",
+                Some(doc),
+                flip,
+                default.forward_flip,
+            );
+            let id = at(cx, "normal_y_flip");
+            let doc = "Invert the green channel of normal maps (DirectX)";
+            let flip = &mut edited.normal_y_flip;
+            bool_row(
+                ui,
+                cx,
+                id,
+                "Normal Y flip",
+                Some(doc),
+                flip,
+                default.normal_y_flip,
+            );
+            let dirty = edited != saved;
+            ui.horizontal(|ui| {
+                let button = ui.add_enabled(dirty, egui::Button::new("Apply"));
+                ui.interact(button.rect, apply_id(path), egui::Sense::hover());
+                apply = button.clicked();
+                let button = ui.add_enabled(dirty, egui::Button::new("Revert"));
+                ui.interact(button.rect, revert_id(path), egui::Sense::hover());
+                revert = button.clicked();
+            });
+            false
+        },
+    );
     let mut applied = false;
     if apply {
         match edited.write(path) {

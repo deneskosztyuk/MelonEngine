@@ -10,14 +10,6 @@ pub mod colors {
     pub const CHROME_RAISED: Color32 = Color32::from_rgb(0x18, 0x1b, 0x20);
     pub const SURFACE: Color32 = Color32::from_rgb(0x1c, 0x20, 0x26);
     pub const SURFACE_RAISED: Color32 = Color32::from_rgb(0x24, 0x29, 0x32);
-    pub const INSPECTOR_CARDS: [Color32; 2] = [
-        Color32::from_rgb(0x1a, 0x1d, 0x22),
-        Color32::from_rgb(0x23, 0x27, 0x2d),
-    ];
-    pub const INSPECTOR_ROWS: [Color32; 2] = [
-        Color32::from_rgb(0x30, 0x34, 0x3a),
-        Color32::from_rgb(0x39, 0x3d, 0x43),
-    ];
     pub const VIEWPORT: Color32 = Color32::from_rgb(0x34, 0x3b, 0x46);
     pub const BORDER: Color32 = Color32::from_rgb(0x30, 0x36, 0x40);
     pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x41, 0x49, 0x56);
@@ -39,6 +31,18 @@ pub mod colors {
     pub const AXIS_X: Color32 = ERROR;
     pub const AXIS_Y: Color32 = SUCCESS;
     pub const AXIS_Z: Color32 = ACCENT_HOVER;
+    /// Inspector category bar (one per component) and its title.
+    pub const CATEGORY_FILL: Color32 = Color32::from_rgb(0x2b, 0x30, 0x38);
+    pub const CATEGORY_TEXT: Color32 = TEXT;
+    /// Inspector sub-section background by nesting depth.
+    pub const SECTION_FILLS: [Color32; 3] = [
+        Color32::from_rgb(0x22, 0x26, 0x2c),
+        Color32::from_rgb(0x28, 0x2d, 0x34),
+        Color32::from_rgb(0x2e, 0x33, 0x3b),
+    ];
+    /// Revert-to-default arrow and the "(N changes)" text.
+    pub const REVERT: Color32 = WARNING;
+    pub const CHANGE_COUNT: Color32 = TEXT_MUTED;
     /// Quality settings rows, alternating.
     pub const QUALITY_ROWS: [Color32; 2] = [SURFACE, SURFACE_RAISED];
     /// Per-pass colours: the row dot and its cost bar segment.
@@ -62,7 +66,15 @@ pub mod sizes {
     pub const RADIUS: u8 = 3;
     pub const INPUT_HEIGHT: f32 = 24.0;
     pub const ROW_HEIGHT: f32 = 26.0;
+    /// Inspector property rows: share of the width the label column takes,
+    /// and the indent of a nested section.
+    pub const LABEL_FRACTION: f32 = 0.4;
+    /// Right end of the label column kept for the revert arrow.
+    pub const REVERT_SLOT: f32 = 16.0;
+    pub const INDENT: f32 = 10.0;
     pub const LEFT_PANE: f32 = 220.0;
+    /// Narrowest the Inspector pane may be dragged.
+    pub const INSPECTOR_MIN_WIDTH: f32 = 280.0;
     pub const RIGHT_PANE: f32 = 260.0;
     pub const BOTTOM_PANE: f32 = 200.0;
     pub const SETTINGS_WINDOW: egui::Vec2 = egui::vec2(720.0, 420.0);
@@ -178,6 +190,16 @@ mod tests {
         assert_eq!(colors::ERROR, egui::Color32::from_rgb(0xe0, 0x56, 0x56));
         assert_eq!(sizes::MENU_HEIGHT, 28.0);
         assert_eq!(sizes::STATUS_HEIGHT, 23.0);
+    }
+
+    #[test]
+    fn inspector_tokens() {
+        assert_eq!(sizes::LABEL_FRACTION, 0.4);
+        assert_eq!(sizes::INDENT, 10.0);
+        assert_eq!(sizes::INSPECTOR_MIN_WIDTH, 280.0);
+        assert_eq!(colors::SECTION_FILLS.len(), 3);
+        assert_eq!(colors::CATEGORY_TEXT, colors::TEXT);
+        assert_eq!(colors::REVERT, colors::WARNING);
     }
 
     #[test]

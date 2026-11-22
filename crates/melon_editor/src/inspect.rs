@@ -1,7 +1,7 @@
 //! Generic editor for reflected values: one widget per reflected field kind.
 
 use melon_core::bevy_reflect::{
-    PartialReflect, ReflectMut, ReflectRef, TypeRegistry,
+    PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry,
     enums::{DynamicEnum, DynamicVariant, Enum, VariantInfo},
     list::List,
     std_traits::ReflectDefault,
@@ -13,10 +13,12 @@ use std::path::{Path, PathBuf};
 
 use melon_core::glam::{EulerRot, Quat, Vec2, Vec3, Vec4};
 
-use melon_core::ReflectVariantDefaults;
+use melon_core::{EditHint, ReflectVariantDefaults};
 
 use crate::content::{self, AssetDrag};
 use crate::content_view::id_label;
+use crate::property::{Cx, count_changes, property_row, section, sentence_case};
+use crate::spin_slider::SpinSlider;
 use crate::{inspector_value, theme};
 
 const FLOAT_SPEED: f64 = 0.01;
@@ -50,15 +52,6 @@ pub enum WidgetKind {
     Degrees { min: f32, max: f32 },
     /// A linear `Vec3` colour edited with a colour picker.
     Color,
-    /// An `f32` drag value with a range, speed, unit suffix and decimals
-    /// (from `melon_core::EditHint`).
-    Drag {
-        min: f32,
-        max: f32,
-        speed: f32,
-        suffix: &'static str,
-        decimals: usize,
-    },
     /// A linear `Vec3` colour that may exceed 1: a colour button on the
     /// colour divided by its largest channel plus an intensity drag value
     /// (that channel).
@@ -71,21 +64,24 @@ pub enum WidgetKind {
     },
 }
 
-/// An angle stored in radians as a drag value in degrees. The stored value
+/// An angle stored in radians as a number in degrees. The stored value
 /// is only touched when the user edits it, so drawing never drifts it.
-pub(crate) fn degrees_field(ui: &mut egui::Ui, radians: &mut f32, min: f32, max: f32) -> bool {
-    let mut degrees = radians.to_degrees();
-    let changed = ui
-        .add(
-            egui::DragValue::new(&mut degrees)
-                .speed(0.5)
-                .range(min..=max)
-                .suffix("\u{b0}")
-                .max_decimals(1),
-        )
-        .changed();
+pub(crate) fn degrees_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    radians: &mut f32,
+    min: f32,
+    max: f32,
+) -> bool {
+    let mut degrees = f64::from(radians.to_degrees());
+    let slider = SpinSlider::new(&mut degrees)
+        .range(f64::from(min), f64::from(max))
+        .speed(0.5)
+        .decimals(1)
+        .suffix("\u{b0}");
+    let changed = slider.show(ui, id).changed();
     if changed {
-        *radians = degrees.to_radians();
+        *radians = (degrees as f32).to_radians();
     }
     changed
 }
@@ -112,23 +108,24 @@ fn hdr_pick(pick: Vec3, previous: Vec3, intensity: f32) -> Vec3 {
     colour * k
 }
 
-/// Colour button + intensity drag for a linear `Vec3` of any brightness.
+/// Colour button + intensity number for a linear `Vec3` of any brightness.
 /// Only an edit rewrites the value, so drawing never drifts it.
-fn hdr_color_field(ui: &mut egui::Ui, v: &mut Vec3) -> bool {
-    let (colour, mut intensity) = hdr_split(*v);
+fn hdr_color_field(ui: &mut egui::Ui, id: egui::Id, v: &mut Vec3) -> bool {
+    let (colour, intensity) = hdr_split(*v);
+    let mut intensity = f64::from(intensity);
     let mut rgb = colour.to_array();
     let mut changed = false;
     ui.horizontal(|ui| {
         if ui.color_edit_button_rgb(&mut rgb).changed() {
-            *v = hdr_pick(Vec3::from_array(rgb), colour, intensity);
+            *v = hdr_pick(Vec3::from_array(rgb), colour, intensity as f32);
             changed = true;
         }
-        let drag = egui::DragValue::new(&mut intensity)
+        let slider = SpinSlider::new(&mut intensity)
+            .range(0.0, 100.0)
             .speed(0.01)
-            .range(0.0..=100.0)
-            .prefix("\u{d7} ");
-        if ui.add(drag).on_hover_text("Intensity").changed() {
-            *v = colour * intensity;
+            .decimals(2);
+        if slider.show(ui, id.with("intensity")).changed() {
+            *v = colour * intensity as f32;
             changed = true;
         }
     });
@@ -153,6 +150,7 @@ pub(crate) fn asset_field(
         choice_label(v, std::slice::from_ref(v))
     };
     let combo = egui::ComboBox::from_id_salt(id)
+        .wrap_mode(egui::TextWrapMode::Truncate)
         .selected_text(text)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
@@ -252,12 +250,21 @@ fn widget_ui(
     match widget {
         WidgetKind::Slider { min, max } => {
             let v = value.try_downcast_mut::<f32>()?;
-            Some(ui.add(egui::Slider::new(v, *min..=*max)).changed())
+            let mut x = f64::from(*v);
+            let slider = SpinSlider::new(&mut x)
+                .range(f64::from(*min), f64::from(*max))
+                .speed(f64::from((*max - *min) / 200.0));
+            let changed = slider.show(ui, id.with("spin")).changed();
+            if changed {
+                *v = x as f32;
+            }
+            Some(changed)
         }
         WidgetKind::Layers(names) => {
             let v = value.try_downcast_mut::<u32>()?;
             let mut changed = false;
             egui::ComboBox::from_id_salt(id.with("combo"))
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(layers_summary(*v, names))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
@@ -278,6 +285,7 @@ fn widget_ui(
             let v = value.try_downcast_mut::<String>()?;
             let mut changed = false;
             egui::ComboBox::from_id_salt(id)
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(choice_label(v, choices))
                 .show_ui(ui, |ui| {
                     for choice in choices {
@@ -302,8 +310,10 @@ fn widget_ui(
                         current.clone()
                     };
                     let combo = egui::ComboBox::from_id_salt(id.with(i))
+                        .wrap_mode(egui::TextWrapMode::Truncate)
                         .selected_text(text)
                         .width(ui.available_width())
+                        .truncate()
                         .show_ui(ui, |ui| {
                             if ui
                                 .selectable_label(current.is_empty(), "Keep glTF material")
@@ -359,26 +369,11 @@ fn widget_ui(
         }
         WidgetKind::Degrees { min, max } => {
             let v = value.try_downcast_mut::<f32>()?;
-            Some(degrees_field(ui, v, *min, *max))
-        }
-        WidgetKind::Drag {
-            min,
-            max,
-            speed,
-            suffix,
-            decimals,
-        } => {
-            let v = value.try_downcast_mut::<f32>()?;
-            let drag = egui::DragValue::new(v)
-                .range(*min..=*max)
-                .speed(*speed)
-                .suffix(*suffix)
-                .max_decimals(*decimals);
-            Some(ui.add(drag).changed())
+            Some(degrees_field(ui, id.with("spin"), v, *min, *max))
         }
         WidgetKind::HdrColor => {
             let v = value.try_downcast_mut::<Vec3>()?;
-            Some(hdr_color_field(ui, v))
+            Some(hdr_color_field(ui, id, v))
         }
         WidgetKind::Color => {
             let v = value.try_downcast_mut::<Vec3>()?;
@@ -392,42 +387,97 @@ fn widget_ui(
     }
 }
 
-/// Edit `value` in place. A struct or tuple struct draws one grid row per
-/// field; each row's editor gets the id `id.with(field_name)` (nested fields
-/// `id.with(field).with(sub_field)`). `registry` supplies default values for
-/// new `Option` contents and list elements. True when the user changed
+/// Edit `value` in place. A struct or tuple struct draws one property row per
+/// field (`property_row`: label from the field name in sentence case, the
+/// field's doc comment as tooltip, a revert arrow against `default`); each
+/// row's editor gets the id `id.with(field_name)` (nested fields
+/// `id.with(field).with(sub_field)`). A nested struct is a `section` whose
+/// header has the fixed id `id.with(field).with("header")`. `cx.registry`
+/// supplies default values for new `Option` contents and list elements.
+/// `cx.path` is the property path of `value`. True when the user changed
 /// something.
 pub fn reflect_ui(
     ui: &mut egui::Ui,
+    cx: &mut Cx,
     id: egui::Id,
     value: &mut dyn PartialReflect,
-    registry: &TypeRegistry,
+    default: Option<&dyn PartialReflect>,
 ) -> bool {
-    reflect_ui_with(ui, id, value, registry, &FieldWidgets::new())
+    reflect_ui_with(ui, cx, id, value, default, &FieldWidgets::new())
 }
 
 /// `reflect_ui`, with `widgets` replacing the editors of named top-level fields.
 pub fn reflect_ui_with(
     ui: &mut egui::Ui,
+    cx: &mut Cx,
     id: egui::Id,
     value: &mut dyn PartialReflect,
-    registry: &TypeRegistry,
+    default: Option<&dyn PartialReflect>,
     widgets: &FieldWidgets,
 ) -> bool {
     match value.reflect_ref() {
         ReflectRef::Struct(_) | ReflectRef::TupleStruct(_) => {
-            fields_ui(ui, id, value, registry, widgets)
+            fields_ui(ui, cx, id, value, default, widgets)
         }
-        _ => value_ui(ui, id, value, registry),
+        _ => value_ui(ui, id, value, cx.registry, None),
     }
 }
 
-/// One grid row per field of a struct or tuple struct.
+/// Field `i` of a struct or tuple struct default.
+fn default_field(default: Option<&dyn PartialReflect>, i: usize) -> Option<&dyn PartialReflect> {
+    match default?.reflect_ref() {
+        ReflectRef::Struct(s) => s.field_at(i),
+        ReflectRef::TupleStruct(s) => s.field(i),
+        _ => None,
+    }
+}
+
+/// Doc comment and `EditHint` of field `i`.
+fn field_meta(value: &dyn PartialReflect, i: usize) -> (Option<&'static str>, Option<EditHint>) {
+    let hint =
+        |a: &melon_core::bevy_reflect::attributes::CustomAttributes| a.get::<EditHint>().copied();
+    match value.get_represented_type_info() {
+        Some(TypeInfo::Struct(s)) => s
+            .field_at(i)
+            .map(|f| (f.docs(), hint(f.custom_attributes()))),
+        Some(TypeInfo::TupleStruct(s)) => s
+            .field_at(i)
+            .map(|f| (f.docs(), hint(f.custom_attributes()))),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
+/// A glam vector or quaternion (reflected through a remote wrapper): one
+/// editor, not a section.
+fn is_glam(v: &dyn PartialReflect) -> bool {
+    v.try_downcast_ref::<Vec2>().is_some()
+        || v.try_downcast_ref::<Vec3>().is_some()
+        || v.try_downcast_ref::<Vec4>().is_some()
+        || v.try_downcast_ref::<Quat>().is_some()
+}
+
+/// An enum (not an `Option`) with at least one variant that carries fields.
+fn is_payload_enum(v: &dyn PartialReflect) -> bool {
+    !v.reflect_type_path().starts_with("core::option::Option<")
+        && matches!(v.get_represented_type_info(), Some(TypeInfo::Enum(info))
+            if info.iter().any(|v| !matches!(v, VariantInfo::Unit(_))))
+}
+
+fn is_plain_struct(v: &dyn PartialReflect) -> bool {
+    matches!(
+        v.reflect_ref(),
+        ReflectRef::Struct(_) | ReflectRef::TupleStruct(_)
+    ) && !is_glam(v)
+}
+
+/// One property row per field of a struct or tuple struct.
 fn fields_ui(
     ui: &mut egui::Ui,
+    cx: &mut Cx,
     id: egui::Id,
     value: &mut dyn PartialReflect,
-    registry: &TypeRegistry,
+    default: Option<&dyn PartialReflect>,
     widgets: &FieldWidgets,
 ) -> bool {
     let names: Vec<String> = match value.reflect_ref() {
@@ -438,32 +488,204 @@ fn fields_ui(
         _ => Vec::new(),
     };
     let mut changed = false;
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([theme::sizes::SPACING; 2])
-        .with_row_color(|row, _| Some(theme::colors::INSPECTOR_ROWS[row % 2]))
-        .show(ui, |ui| {
-            for (i, name) in names.into_iter().enumerate() {
-                let field = match value.reflect_mut() {
-                    ReflectMut::Struct(s) => s.field_at_mut(i),
-                    ReflectMut::TupleStruct(s) => s.field_mut(i),
-                    _ => None,
-                };
-                let Some(field) = field else { continue };
-                let widget = widgets.get(name.as_str());
-                ui.label(widget.and_then(|w| w.label.as_deref()).unwrap_or(&name));
-                let row = id.with(name.as_str());
-                let editor = ui.scope(|ui| {
-                    widget
-                        .and_then(|w| widget_ui(ui, row, field, &w.kind))
-                        .unwrap_or_else(|| value_ui(ui, row, field, registry))
-                });
-                // Fixed id over the editor (widget ids are positional).
-                ui.interact(editor.response.rect, row, egui::Sense::hover());
-                changed |= editor.inner;
-                ui.end_row();
-            }
-        });
+    for (i, name) in names.into_iter().enumerate() {
+        let (docs, hint) = field_meta(value, i);
+        let sub_default = default_field(default, i);
+        let field = match value.reflect_mut() {
+            ReflectMut::Struct(s) => s.field_at_mut(i),
+            ReflectMut::TupleStruct(s) => s.field_mut(i),
+            _ => None,
+        };
+        let Some(field) = field else { continue };
+        let widget = widgets.get(name.as_str());
+        let label = widget
+            .and_then(|w| w.label.as_deref())
+            .map_or_else(|| sentence_case(&name), str::to_string);
+        let row = id.with(name.as_str());
+        let path_len = cx.path.len();
+        cx.path.push('.');
+        cx.path.push_str(&name);
+        changed |= if widget.is_none() && is_plain_struct(field) {
+            let changes = sub_default.map_or(0, |d| count_changes(field, d));
+            section(ui, cx, row, &label, changes, None, |ui, cx| {
+                fields_ui(ui, cx, row, &mut *field, sub_default, &FieldWidgets::new())
+            })
+        } else if widget.is_none() && is_payload_enum(field) {
+            payload_enum_rows(ui, cx, row, &label, docs, field, sub_default)
+        } else if let Some(shown) = widget
+            .is_none()
+            .then(|| option_section(ui, cx, row, &label, &mut *field, sub_default))
+            .flatten()
+        {
+            shown
+        } else {
+            row_ui(ui, cx, row, &label, docs, field, sub_default, widget, hint)
+        };
+        cx.path.truncate(path_len);
+    }
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row_ui(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    row: egui::Id,
+    label: &str,
+    docs: Option<&str>,
+    field: &mut dyn PartialReflect,
+    default: Option<&dyn PartialReflect>,
+    widget: Option<&FieldWidget>,
+    hint: Option<EditHint>,
+) -> bool {
+    let registry = cx.registry;
+    property_row(ui, cx, row, label, docs, field, default, |ui, field| {
+        widget
+            .and_then(|w| widget_ui(ui, row, field, &w.kind))
+            .unwrap_or_else(|| value_ui(ui, row, field, registry, hint.as_ref()))
+    })
+}
+
+/// An `Option` of a struct with a default: a section with an "On" checkbox.
+/// `None` when `value` is not such an option.
+fn option_section(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    id: egui::Id,
+    label: &str,
+    value: &mut dyn PartialReflect,
+    default: Option<&dyn PartialReflect>,
+) -> Option<bool> {
+    if !value
+        .reflect_type_path()
+        .starts_with("core::option::Option<")
+    {
+        return None;
+    }
+    let registry = cx.registry;
+    let ReflectMut::Enum(e) = value.reflect_mut() else {
+        return None;
+    };
+    let inner = match e.get_represented_enum_info()?.variant("Some")? {
+        VariantInfo::Tuple(t) => t.field_at(0)?.type_id(),
+        _ => return None,
+    };
+    let registration = registry.get(inner)?;
+    let info = registration.type_info();
+    let ident = info.type_path_table().ident().unwrap_or_default();
+    if !matches!(info, TypeInfo::Struct(_) | TypeInfo::TupleStruct(_))
+        || matches!(
+            ident.trim_end_matches("Reflect"),
+            "Vec2" | "Vec3" | "Vec4" | "Quat"
+        )
+    {
+        return None;
+    }
+    let make = registry.get_type_data::<ReflectDefault>(inner)?;
+    let inner_default = match default.map(|d| d.reflect_ref()) {
+        Some(ReflectRef::Enum(d)) if d.variant_name() == "Some" => d.field_at(0),
+        _ => None,
+    };
+    let was = e.variant_name() == "Some";
+    let mut on = was;
+    let changes = match (e.field_at(0), inner_default) {
+        (Some(v), Some(d)) if was => count_changes(v, d),
+        _ => 0,
+    };
+    let mut changed = section(ui, cx, id, label, changes, Some(&mut on), |ui, cx| {
+        let Some(inner) = e.field_at_mut(0) else {
+            return false;
+        };
+        fields_ui(ui, cx, id, inner, inner_default, &FieldWidgets::new())
+    });
+    if on != was {
+        let new = if on {
+            let mut tuple = DynamicTuple::default();
+            tuple.insert_boxed(make.default().into_partial_reflect());
+            DynamicEnum::new("Some", DynamicVariant::Tuple(tuple))
+        } else {
+            DynamicEnum::new("None", ())
+        };
+        changed = e.try_apply(&new).is_ok();
+    }
+    Some(changed)
+}
+
+/// A number as a `SpinSlider` (the hint gives range, speed, suffix, decimals).
+fn spin(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    x: &mut f64,
+    hint: Option<&EditHint>,
+    integer: bool,
+    bounds: (f64, f64),
+) -> bool {
+    let mut slider = SpinSlider::new(x)
+        .integer(integer)
+        .speed(if integer { 0.1 } else { FLOAT_SPEED })
+        .range(bounds.0, bounds.1);
+    if let Some(h) = hint {
+        // A hint with an f32 extreme means "unbounded": no slider line.
+        let min = if h.min <= f32::MIN {
+            f64::NEG_INFINITY
+        } else {
+            f64::from(h.min)
+        };
+        let max = if h.max >= f32::MAX {
+            f64::INFINITY
+        } else {
+            f64::from(h.max)
+        };
+        slider = slider
+            .range(min, max)
+            .speed(f64::from(h.speed))
+            .decimals(h.decimals)
+            .suffix(h.suffix);
+    }
+    slider.show(ui, id.with("spin")).changed()
+}
+
+/// A property row for an `f32` of an asset card (`id.with("spin")` is the field).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn float_row(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    id: egui::Id,
+    label: &str,
+    doc: Option<&str>,
+    value: &mut f32,
+    default: f32,
+    hint: &EditHint,
+) -> bool {
+    property_row(ui, cx, id, label, doc, value, Some(&default), |ui, v| {
+        v.try_downcast_mut::<f32>()
+            .is_some_and(|v| number_f32(ui, id, v, Some(hint)))
+    })
+}
+
+/// A property row for a `bool` of an asset card (checkbox "On").
+pub(crate) fn bool_row(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    id: egui::Id,
+    label: &str,
+    doc: Option<&str>,
+    value: &mut bool,
+    default: bool,
+) -> bool {
+    property_row(ui, cx, id, label, doc, value, Some(&default), |ui, v| {
+        v.try_downcast_mut::<bool>()
+            .is_some_and(|v| ui.checkbox(v, "On").changed())
+    })
+}
+
+fn number_f32(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, hint: Option<&EditHint>) -> bool {
+    let mut x = f64::from(*v);
+    let any = (f64::NEG_INFINITY, f64::INFINITY);
+    let changed = spin(ui, id, &mut x, hint, false, any);
+    if changed {
+        *v = x as f32;
+    }
     changed
 }
 
@@ -472,32 +694,43 @@ fn value_ui(
     id: egui::Id,
     value: &mut dyn PartialReflect,
     registry: &TypeRegistry,
+    hint: Option<&EditHint>,
 ) -> bool {
-    macro_rules! drag {
+    macro_rules! int {
         ($($t:ty),*) => {$(
             if let Some(v) = value.try_downcast_mut::<$t>() {
-                return ui.add(egui::DragValue::new(v)).changed();
+                let mut x = *v as f64;
+                let bounds = (<$t>::MIN as f64, <$t>::MAX as f64);
+                let changed = spin(ui, id, &mut x, hint, true, bounds);
+                if changed {
+                    *v = x as $t;
+                }
+                return changed;
             }
         )*};
     }
-    drag!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
+    int!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
     if let Some(v) = value.try_downcast_mut::<f32>() {
-        return ui.add(float_drag(v)).changed();
+        return number_f32(ui, id, v, hint);
     }
     if let Some(v) = value.try_downcast_mut::<f64>() {
-        return ui.add(float_drag(v)).changed();
+        let any = (f64::NEG_INFINITY, f64::INFINITY);
+        return spin(ui, id, v, hint, false, any);
     }
     if let Some(v) = value.try_downcast_mut::<bool>() {
-        return ui.checkbox(v, "").changed();
+        return ui.checkbox(v, "On").changed();
     }
     if let Some(v) = value.try_downcast_mut::<String>() {
-        return ui.text_edit_singleline(v).changed();
+        let width = ui.available_width();
+        return ui
+            .add(egui::TextEdit::singleline(v).desired_width(width))
+            .changed();
     }
     // Remote-reflected glam fields report the wrapper's type path
     // (`Vec3Reflect`) but downcast to the glam type itself.
     if let Some(v) = value.try_downcast_mut::<Vec2>() {
         let mut a = v.to_array();
-        let changed = axes_ui(ui, &mut a);
+        let changed = vector_ui(ui, id, &mut a, hint, None);
         if changed {
             *v = Vec2::from_array(a);
         }
@@ -505,7 +738,7 @@ fn value_ui(
     }
     if let Some(v) = value.try_downcast_mut::<Vec3>() {
         let mut a = v.to_array();
-        let changed = axes_ui(ui, &mut a);
+        let changed = vector_ui(ui, id, &mut a, hint, None);
         if changed {
             *v = Vec3::from_array(a);
         }
@@ -513,14 +746,14 @@ fn value_ui(
     }
     if let Some(v) = value.try_downcast_mut::<Vec4>() {
         let mut a = v.to_array();
-        let changed = axes_ui(ui, &mut a);
+        let changed = vector_ui(ui, id, &mut a, hint, None);
         if changed {
             *v = Vec4::from_array(a);
         }
         return changed;
     }
     if let Some(q) = value.try_downcast_mut::<Quat>() {
-        return quat_ui(ui, q);
+        return rotation_ui(ui, id, q);
     }
     if value
         .reflect_type_path()
@@ -545,15 +778,13 @@ fn value_ui(
         value.reflect_ref(),
         ReflectRef::Struct(_) | ReflectRef::TupleStruct(_)
     ) {
+        // A struct inside a list or an enum payload: a section without
+        // defaults or filter.
+        let mut cx = Cx::new(registry, "", "", id);
         let title = value.reflect_short_type_path().to_string();
-        return egui::CollapsingHeader::new(title)
-            .id_salt(id.with("header"))
-            .default_open(true)
-            .show(ui, |ui| {
-                fields_ui(ui, id, value, registry, &FieldWidgets::new())
-            })
-            .body_returned
-            .unwrap_or(false);
+        return section(ui, &mut cx, id, &title, 0, None, |ui, cx| {
+            fields_ui(ui, cx, id, &mut *value, None, &FieldWidgets::new())
+        });
     }
     if let ReflectMut::List(list) = value.reflect_mut() {
         return list_ui(ui, id, list, registry);
@@ -562,42 +793,99 @@ fn value_ui(
     false
 }
 
-fn float_drag<N: egui::emath::Numeric>(value: &mut N) -> egui::DragValue<'_> {
-    egui::DragValue::new(value)
-        .speed(FLOAT_SPEED)
-        .max_decimals(3)
-}
+const AXES: [(&str, egui::Color32); 4] = [
+    ("X", theme::colors::AXIS_X),
+    ("Y", theme::colors::AXIS_Y),
+    ("Z", theme::colors::AXIS_Z),
+    ("W", theme::colors::TEXT_MUTED),
+];
 
-/// X / Y / Z / W drag values. True if one changed.
-fn axes_ui(ui: &mut egui::Ui, values: &mut [f32]) -> bool {
-    let axes = [
-        ("X", theme::colors::AXIS_X),
-        ("Y", theme::colors::AXIS_Y),
-        ("Z", theme::colors::AXIS_Z),
-        ("W", theme::colors::TEXT_MUTED),
-    ];
-    let mut changed = false;
+/// X / Y / Z / W numbers on one row (up to 4), the axis letters coloured;
+/// axis `i` is a `SpinSlider` with the id `id.with(i).with("spin")`. With
+/// `linked` (a chain toggle, `id.with("chain")`) on, editing one axis scales
+/// the others by the same ratio (an axis at 0 stays 0). True if one changed.
+pub fn vector_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    axes: &mut [f32],
+    hint: Option<&EditHint>,
+    linked: Option<&mut bool>,
+) -> bool {
+    let n = axes.len().min(AXES.len());
+    let mut before = [0.0f32; 4];
+    before[..n].copy_from_slice(&axes[..n]);
+    let mut edited = None;
     ui.horizontal(|ui| {
-        for (value, (label, color)) in values.iter_mut().zip(axes) {
-            ui.label(egui::RichText::new(label).color(color).strong());
-            changed |= ui.add(float_drag(value)).changed();
+        let spacing = ui.spacing().item_spacing.x;
+        let chain = if linked.is_some() {
+            theme::sizes::INPUT_HEIGHT + spacing
+        } else {
+            0.0
+        };
+        let width = ((ui.available_width() - chain - n as f32 * (10.0 + 2.0 * spacing)) / n as f32)
+            .max(0.0);
+        for (i, (letter, color)) in AXES.into_iter().take(n).enumerate() {
+            ui.label(egui::RichText::new(letter).color(color).strong());
+            ui.allocate_ui(egui::vec2(width, theme::sizes::INPUT_HEIGHT), |ui| {
+                let mut x = f64::from(axes[i]);
+                let any = (f64::NEG_INFINITY, f64::INFINITY);
+                if spin(ui, id.with(i), &mut x, hint, false, any) {
+                    axes[i] = x as f32;
+                    edited = Some(i);
+                }
+            });
+        }
+        let Some(link) = linked else { return };
+        let on = *link;
+        if let (true, Some(i)) = (on, edited)
+            && before[i] != 0.0
+        {
+            let ratio = axes[i] / before[i];
+            for j in (0..n).filter(|&j| j != i) {
+                axes[j] = before[j] * ratio;
+            }
+        }
+        let toggle =
+            id_label(ui, id.with("chain"), "\u{26d3}", on).on_hover_text("Scale all axes together");
+        if toggle.clicked() {
+            *link = !on;
         }
     });
-    changed
+    edited.is_some()
 }
 
 /// Euler degrees (YXZ), shown as X / Y / Z. The quaternion is rebuilt only
-/// when an angle was edited, so drawing never drifts it.
-fn quat_ui(ui: &mut egui::Ui, q: &mut Quat) -> bool {
-    let (y, x, z) = q.to_euler(EulerRot::YXZ);
-    let before = [x, y, z].map(f32::to_degrees);
-    let mut degrees = before;
-    if axes_ui(ui, &mut degrees) && degrees != before {
-        let [x, y, z] = degrees.map(f32::to_radians);
-        *q = Quat::from_euler(EulerRot::YXZ, y, x, z);
-        return true;
+/// when an angle was edited, so drawing never drifts it. The angles shown
+/// are kept in egui memory (`id.with("euler")`) with the quaternion they
+/// made and used while the quaternion is bit-equal to it, so scrubbing past
+/// 90 degrees does not flip the axes; any other quaternion (gizmo, undo,
+/// physics) is converted afresh.
+pub fn rotation_ui(ui: &mut egui::Ui, id: egui::Id, q: &mut Quat) -> bool {
+    let cache_id = id.with("euler");
+    let cached: Option<(Quat, Vec3)> = ui.data(|d| d.get_temp(cache_id));
+    let bits = |q: &Quat| q.to_array().map(f32::to_bits);
+    let shown = match cached {
+        Some((c, euler)) if bits(&c) == bits(q) => euler,
+        _ => {
+            let (y, x, z) = q.to_euler(EulerRot::YXZ);
+            Vec3::new(x, y, z).map(f32::to_degrees)
+        }
+    };
+    let hint = EditHint {
+        min: f32::MIN,
+        max: f32::MAX,
+        speed: 0.5,
+        suffix: "\u{b0}",
+        decimals: 1,
+    };
+    let mut a = shown.to_array();
+    if !vector_ui(ui, id, &mut a, Some(&hint), None) {
+        return false;
     }
-    false
+    let [x, y, z] = a.map(f32::to_radians);
+    *q = Quat::from_euler(EulerRot::YXZ, y, x, z);
+    ui.data_mut(|d| d.insert_temp(cache_id, (*q, Vec3::from_array(a))));
+    true
 }
 
 /// Combo box of variant names; options have fixed ids `id.with(variant)`.
@@ -605,6 +893,7 @@ fn unit_enum_ui(ui: &mut egui::Ui, id: egui::Id, e: &mut dyn Enum, names: &[&str
     let current = e.variant_name().to_string();
     let mut picked = None;
     egui::ComboBox::from_id_salt(id.with("combo"))
+        .wrap_mode(egui::TextWrapMode::Truncate)
         .selected_text(&current)
         .show_ui(ui, |ui| {
             for &name in names {
@@ -617,22 +906,21 @@ fn unit_enum_ui(ui: &mut egui::Ui, id: egui::Id, e: &mut dyn Enum, names: &[&str
 }
 
 /// Variant dropdown (the combo carries the fixed id `id.with("variant")`,
-/// options `id.with(variant)`), then only the active variant's fields, each
-/// with the id `id.with(field)`. Switching inserts the new variant with the
-/// values `ReflectVariantDefaults` supplies, else default field values.
-fn payload_enum_ui(
+/// options `id.with(variant)`). `Some(changed)` when a variant was picked
+/// and applied: the values `ReflectVariantDefaults` supplies, else default
+/// field values.
+fn variant_combo(
     ui: &mut egui::Ui,
     id: egui::Id,
     e: &mut dyn Enum,
     registry: &TypeRegistry,
-) -> bool {
-    let Some(info) = e.get_represented_enum_info() else {
-        return false;
-    };
+) -> Option<bool> {
+    let info = e.get_represented_enum_info()?;
     let current = e.variant_name().to_string();
     let mut picked = None;
     ui.vertical(|ui| {
         let combo = egui::ComboBox::from_id_salt(id.with("combo"))
+            .wrap_mode(egui::TextWrapMode::Truncate)
             .selected_text(&current)
             .show_ui(ui, |ui| {
                 for name in info.variant_names() {
@@ -649,40 +937,89 @@ fn payload_enum_ui(
             egui::Sense::hover(),
         );
     });
-    if let Some(name) = picked
-        && let Some(variant) = info.variant(name)
-    {
-        // The type's own values for the variant, else every field at its default.
-        let supplied = registry
-            .get_type_data::<ReflectVariantDefaults>(info.type_id())
-            .and_then(|d| d.variant_default(name));
-        return match supplied {
-            Some(value) => e.try_apply(&*value).is_ok(),
-            None => e
-                .try_apply(&DynamicEnum::new(name, default_variant(variant, registry)))
-                .is_ok(),
-        };
-    }
+    let name = picked?;
+    let variant = info.variant(name)?;
+    let supplied = registry
+        .get_type_data::<ReflectVariantDefaults>(info.type_id())
+        .and_then(|d| d.variant_default(name));
+    Some(match supplied {
+        Some(value) => e.try_apply(&*value).is_ok(),
+        None => e
+            .try_apply(&DynamicEnum::new(name, default_variant(variant, registry)))
+            .is_ok(),
+    })
+}
+
+/// The active variant's fields, one property row each (id `id.with(field)`).
+fn payload_rows(ui: &mut egui::Ui, cx: &mut Cx, id: egui::Id, e: &mut dyn Enum) -> bool {
+    let registry = cx.registry;
+    let Some(info) = e.get_represented_enum_info() else {
+        return false;
+    };
+    let current = e.variant_name().to_string();
     let mut changed = false;
-    let count = e.field_len();
-    if count > 0 {
-        egui::Grid::new(id.with("fields"))
-            .num_columns(2)
-            .spacing([theme::sizes::SPACING; 2])
-            .show(ui, |ui| {
-                for i in 0..count {
-                    let name = e.name_at(i).map_or_else(|| i.to_string(), str::to_string);
-                    let Some(field) = e.field_at_mut(i) else {
-                        continue;
-                    };
-                    ui.label(&name);
-                    let row = id.with(name.as_str());
-                    let editor = ui.scope(|ui| value_ui(ui, row, field, registry));
-                    ui.interact(editor.response.rect, row, egui::Sense::hover());
-                    changed |= editor.inner;
-                    ui.end_row();
-                }
-            });
+    for i in 0..e.field_len() {
+        let name = e.name_at(i).map_or_else(|| i.to_string(), str::to_string);
+        let Some(field) = e.field_at_mut(i) else {
+            continue;
+        };
+        let meta = match info.variant(&current) {
+            Some(VariantInfo::Struct(v)) => v.field(&name),
+            _ => None,
+        };
+        let hint = meta.and_then(|f| f.custom_attributes().get::<EditHint>().copied());
+        let docs = meta.and_then(|f| f.docs());
+        let row = id.with(name.as_str());
+        let path_len = cx.path.len();
+        cx.path.push('.');
+        cx.path.push_str(&name);
+        changed |= property_row(ui, cx, row, &name, docs, field, None, |ui, field| {
+            value_ui(ui, row, field, registry, hint.as_ref())
+        });
+        cx.path.truncate(path_len);
+    }
+    changed
+}
+
+/// Variant dropdown, then the active variant's fields, as a nested block
+/// (an enum edited as one value, e.g. in a list).
+fn payload_enum_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    e: &mut dyn Enum,
+    registry: &TypeRegistry,
+) -> bool {
+    if let Some(changed) = variant_combo(ui, id, e, registry) {
+        return changed;
+    }
+    let mut cx = Cx::new(registry, "", "", id);
+    payload_rows(ui, &mut cx, id, e)
+}
+
+/// An enum with payload variants as a card row: its variant dropdown, then
+/// the fields as rows of the same card (same label column).
+fn payload_enum_rows(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    row: egui::Id,
+    label: &str,
+    docs: Option<&str>,
+    field: &mut dyn PartialReflect,
+    default: Option<&dyn PartialReflect>,
+) -> bool {
+    let registry = cx.registry;
+    let mut picked = None;
+    let mut changed = property_row(ui, cx, row, label, docs, field, default, |ui, f| {
+        let ReflectMut::Enum(e) = f.reflect_mut() else {
+            return false;
+        };
+        picked = variant_combo(ui, row, e, registry);
+        picked.unwrap_or(false)
+    });
+    if picked.is_none()
+        && let ReflectMut::Enum(e) = field.reflect_mut()
+    {
+        changed |= payload_rows(ui, cx, row, e);
     }
     changed
 }
@@ -772,7 +1109,7 @@ fn option_ui(ui: &mut egui::Ui, id: egui::Id, e: &mut dyn Enum, registry: &TypeR
             };
             changed = e.try_apply(&new).is_ok();
         } else if let Some(field) = e.field_at_mut(0) {
-            changed = value_ui(ui, id.with("some"), field, registry);
+            changed = value_ui(ui, id.with("some"), field, registry, None);
         }
     });
     changed
@@ -792,7 +1129,11 @@ fn list_ui(ui: &mut egui::Ui, id: egui::Id, list: &mut dyn List, registry: &Type
             let item = id.with(i);
             ui.horizontal(|ui| {
                 if let Some(element) = list.get_mut(i) {
-                    changed |= value_ui(ui, item, element, registry);
+                    // Leave room for the remove button.
+                    let width = (ui.available_width() - 2.0 * theme::sizes::INPUT_HEIGHT).max(0.0);
+                    ui.allocate_ui(egui::vec2(width, theme::sizes::INPUT_HEIGHT), |ui| {
+                        changed |= value_ui(ui, item, element, registry, None);
+                    });
                 }
                 if id_label(ui, item.with("remove"), "\u{d7}", false)
                     .on_hover_text("Remove")
@@ -870,7 +1211,10 @@ mod tests {
 
     #[derive(Reflect, Debug, Clone, PartialEq)]
     struct Sample {
+        /// How fast it goes.
+        #[reflect(@EditHint { min: 0.0, max: 100.0, speed: 0.05, suffix: "m", decimals: 2 })]
         speed: f32,
+        max_speed: f32,
         on: bool,
         label: String,
         #[reflect(remote = Vec3Reflect)]
@@ -883,6 +1227,7 @@ mod tests {
         list: Vec<f32>,
         shape: Shape,
         mask: u32,
+        extra: Option<Inner>,
     }
 
     #[test]
@@ -1039,7 +1384,8 @@ mod tests {
         let registry = &h.registry;
         let mut texts = String::new();
         let out = h.ctx.run_ui(egui::RawInput::default(), |ui| {
-            reflect_ui_with(ui, root(), &mut v, registry, &widgets);
+            let mut cx = Cx::new(registry, "", "Sample", root());
+            reflect_ui_with(ui, &mut cx, root(), &mut v, None, &widgets);
         });
         for clipped in &out.shapes {
             texts.push_str(&format!("{:?}", clipped.shape));
@@ -1143,28 +1489,6 @@ mod tests {
     }
 
     #[test]
-    fn drag_widget_clamps_to_its_range() {
-        let mut h = Harness::new();
-        h.widgets.insert(
-            "speed",
-            FieldWidget {
-                label: Some("Elevation".into()),
-                kind: WidgetKind::Drag {
-                    min: -90.0,
-                    max: 90.0,
-                    speed: 0.5,
-                    suffix: "\u{b0}",
-                    decimals: 1,
-                },
-            },
-        );
-        let mut value = sample();
-        value.speed = 120.0;
-        h.frame(&mut value, vec![]);
-        assert_eq!(value.speed, 90.0);
-    }
-
-    #[test]
     fn colour_widget_leaves_an_unedited_colour_alone() {
         let mut h = Harness::new();
         h.widgets.insert(
@@ -1182,12 +1506,23 @@ mod tests {
     }
 
     const FIELDS: [&str; 11] = [
-        "speed", "on", "label", "pos", "rot", "mode", "inner", "limit", "list", "shape", "mask",
+        "speed",
+        "max_speed",
+        "on",
+        "label",
+        "pos",
+        "rot",
+        "mode",
+        "limit",
+        "list",
+        "shape",
+        "mask",
     ];
 
     fn sample() -> Sample {
         Sample {
             speed: 2.0,
+            max_speed: 3.0,
             on: true,
             label: "hi".to_string(),
             pos: Vec3::new(1.0, 2.0, 3.0),
@@ -1203,6 +1538,7 @@ mod tests {
             list: vec![1.0],
             shape: Shape::Ball { radius: 1.0 },
             mask: 0b101,
+            extra: None,
         }
     }
 
@@ -1215,6 +1551,8 @@ mod tests {
         registry: TypeRegistry,
         time: f64,
         widgets: FieldWidgets,
+        default: Option<Sample>,
+        shown: String,
     }
 
     impl Harness {
@@ -1226,6 +1564,8 @@ mod tests {
                 registry,
                 time: 0.0,
                 widgets: FieldWidgets::new(),
+                default: None,
+                shown: String::new(),
             }
         }
 
@@ -1238,9 +1578,16 @@ mod tests {
             };
             let mut changed = false;
             let (registry, widgets) = (&self.registry, &self.widgets);
-            let _ = self.ctx.run_ui(input, |ui| {
-                changed = reflect_ui_with(ui, root(), value, registry, widgets);
+            let default = self.default.as_ref().map(|d| d as &dyn PartialReflect);
+            let out = self.ctx.run_ui(input, |ui| {
+                let mut cx = Cx::new(registry, "", "Sample", root());
+                changed = reflect_ui_with(ui, &mut cx, root(), value, default, widgets);
             });
+            self.shown = out
+                .shapes
+                .iter()
+                .map(|s| format!("{:?}", s.shape))
+                .collect();
             changed
         }
 
@@ -1285,6 +1632,12 @@ mod tests {
                 "no editor for {name}"
             );
         }
+        // A nested struct is a section: its header carries the id.
+        assert!(
+            h.ctx
+                .read_response(root().with("inner").with("header"))
+                .is_some()
+        );
         assert!(
             h.ctx
                 .read_response(root().with("inner").with("weight"))
@@ -1462,5 +1815,246 @@ mod tests {
         assert_eq!(value.list, [1.0, 0.0]);
         assert!(h.click(&mut value, root().with("list").with(0usize).with("remove")));
         assert_eq!(value.list, [0.0]);
+    }
+
+    #[test]
+    fn labels_are_sentence_case() {
+        let mut h = Harness::new();
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        assert!(h.shown.contains("Max speed"), "{}", h.shown);
+        assert!(!h.shown.contains("max_speed"));
+    }
+
+    #[test]
+    fn edit_hint_gives_suffix_and_slider() {
+        let mut h = Harness::new();
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        assert!(h.shown.contains("2m"), "suffix from the hint: {}", h.shown);
+        // Drawing leaves a stored value outside the hint's range alone.
+        value.speed = 500.0;
+        assert!(!h.frame(&mut value, vec![]));
+        assert_eq!(value.speed, 500.0);
+        // A typed value beyond the range clamps.
+        h.click(&mut value, root().with("speed").with("spin"));
+        h.frame(&mut value, vec![]);
+        h.frame(&mut value, vec![egui::Event::Text("700".into())]);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(&mut value, vec![enter]);
+        h.frame(&mut value, vec![]);
+        assert_eq!(value.speed, 100.0);
+    }
+
+    #[test]
+    fn doc_comment_is_tooltip() {
+        let value = sample();
+        let (docs, hint) = field_meta(&value, 0);
+        assert_eq!(docs, Some(" How fast it goes."));
+        assert_eq!(hint.map(|h| h.suffix), Some("m"));
+        let mut h = Harness::new();
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        // Hover the label column of the speed row for a while.
+        let editor = h.center(root().with("speed"));
+        let pos = egui::pos2(10.0, editor.y);
+        h.frame(&mut value, vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..30 {
+            h.frame(&mut value, vec![]);
+        }
+        assert!(h.shown.contains("How fast it goes."), "{}", h.shown);
+    }
+
+    #[test]
+    fn bool_shows_on() {
+        let mut h = Harness::new();
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        assert!(h.shown.contains("\"On\""), "{}", h.shown);
+    }
+
+    #[test]
+    fn nested_struct_is_section() {
+        let mut h = Harness::new();
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        let header = root().with("inner").with("header");
+        assert!(h.ctx.read_response(header).is_some());
+        h.click(&mut value, header);
+        h.frame(&mut value, vec![]);
+        assert!(
+            h.ctx
+                .read_response(root().with("inner").with("weight"))
+                .is_none(),
+            "folded"
+        );
+    }
+
+    #[test]
+    fn option_struct_is_checkable_section() {
+        let mut h = Harness::new();
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        let weight = root().with("extra").with("weight");
+        assert!(
+            h.ctx
+                .read_response(root().with("extra").with("header"))
+                .is_some()
+        );
+        assert!(h.ctx.read_response(weight).is_none(), "None has no fields");
+        assert!(h.click(&mut value, root().with("extra").with("on")));
+        assert_eq!(value.extra, Some(Inner::default()));
+        h.frame(&mut value, vec![]);
+        assert!(h.ctx.read_response(weight).is_some());
+        assert!(h.click(&mut value, root().with("extra").with("on")));
+        assert_eq!(value.extra, None);
+    }
+
+    #[test]
+    fn revert_on_reflected_field_restores_default() {
+        let mut h = Harness::new();
+        let mut default = sample();
+        default.speed = 5.0;
+        h.default = Some(default);
+        let mut value = sample();
+        h.frame(&mut value, vec![]);
+        h.frame(&mut value, vec![]);
+        let revert = root().with("speed").with("revert");
+        assert!(h.ctx.read_response(revert).is_some());
+        assert!(
+            h.ctx
+                .read_response(root().with("max_speed").with("revert"))
+                .is_none(),
+            "only the changed field"
+        );
+        assert!(h.click(&mut value, revert));
+        assert_eq!(value.speed, 5.0);
+    }
+
+    #[test]
+    fn quat_shows_yxz_degrees() {
+        let mut h = Harness::new();
+        let mut value = sample();
+        value.rot = Quat::from_euler(
+            EulerRot::YXZ,
+            30f32.to_radians(),
+            20f32.to_radians(),
+            10f32.to_radians(),
+        );
+        h.frame(&mut value, vec![]);
+        // X = pitch (20), Y = yaw (30), Z = roll (10), in that order.
+        let at = |s: &str| {
+            h.shown
+                .find(s)
+                .unwrap_or_else(|| panic!("{s} in {}", h.shown))
+        };
+        assert!(at("20\u{b0}") < at("30\u{b0}") && at("30\u{b0}") < at("10\u{b0}"));
+    }
+
+    #[test]
+    fn scrub_through_100_degrees_pitch_does_not_flip() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("rot");
+        let mut q = Quat::from_euler(
+            EulerRot::YXZ,
+            20f32.to_radians(),
+            80f32.to_radians(),
+            10f32.to_radians(),
+        );
+        let mut time = 0.0;
+        let mut frame = |q: &mut Quat, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                rotation_ui(ui, id, q);
+            });
+        };
+        frame(&mut q, vec![]);
+        let x = id.with(0usize).with("spin");
+        let start = ctx.read_response(x).unwrap().rect.center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut q, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut q, vec![button(start, true)]);
+        let mut pos = start;
+        for _ in 0..5 {
+            pos.x += 8.0;
+            frame(&mut q, vec![egui::Event::PointerMoved(pos)]);
+        }
+        frame(&mut q, vec![button(pos, false)]);
+        for _ in 0..3 {
+            frame(&mut q, vec![]);
+        }
+        // +40 px at 0.5 degrees per point: 80 -> 100.
+        let (_, shown): (Quat, Vec3) = ctx.data(|d| d.get_temp(id.with("euler"))).unwrap();
+        assert!(
+            (shown - Vec3::new(100.0, 20.0, 10.0)).abs().max_element() < 0.01,
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn linked_vector_leaves_a_zero_axis_alone() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("vec");
+        let mut axes = [1.0f32, 0.0, 4.0];
+        let mut time = 0.0;
+        let mut frame = |axes: &mut [f32; 3], events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut linked = true;
+            let _ = ctx.run_ui(input, |ui| {
+                vector_ui(ui, id, axes, None, Some(&mut linked));
+            });
+        };
+        frame(&mut axes, vec![]);
+        let pos = ctx
+            .read_response(id.with(0usize).with("spin"))
+            .unwrap()
+            .rect
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![],
+            vec![egui::Event::Text("2".into())],
+            vec![key],
+            vec![],
+        ] {
+            frame(&mut axes, events);
+        }
+        assert_eq!(axes, [2.0, 0.0, 8.0]);
     }
 }

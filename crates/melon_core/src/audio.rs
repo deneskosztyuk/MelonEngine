@@ -15,6 +15,8 @@ use bevy_reflect::{Reflect, std_traits::ReflectDefault};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::EditHint;
+
 pub use crate::ron_file::LoadOutcome;
 
 /// Asset type tag for sound files (`.wav`, `.ogg`, `.mp3`, `.flac`).
@@ -35,8 +37,13 @@ pub const UI: &str = "Ui";
 pub struct AudioSource {
     /// Project-relative clip path, e.g. `assets/audio/door.ogg`.
     pub clip: String,
+    /// Linear volume, 0 (silent) to 1 (full).
+    #[reflect(@EditHint { min: 0.0, max: 1.0, speed: 0.01, suffix: "", decimals: 3 })]
     pub volume: f32,
+    /// Playback-rate multiplier (0.1 to 4).
+    #[reflect(@EditHint { min: 0.1, max: 4.0, speed: 0.01, suffix: "", decimals: 3 })]
     pub pitch: f32,
+    /// Start again when the clip ends.
     pub looping: bool,
     /// Start when Play starts (once), never in edit mode. On by default,
     /// like Unity's Play On Awake.
@@ -44,8 +51,10 @@ pub struct AudioSource {
     /// Attenuate and pan from the listener; off plays flat.
     pub spatial: bool,
     /// Full volume inside this distance (metres).
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
     pub min_distance: f32,
     /// Silent beyond this distance.
+    #[reflect(@EditHint { min: 0.0, max: f32::MAX, speed: 0.05, suffix: "m", decimals: 2 })]
     pub max_distance: f32,
     /// Bus name from Project Settings > Audio.
     pub bus: String,

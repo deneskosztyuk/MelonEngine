@@ -20,6 +20,7 @@ use crate::{Environment, Light, Name, Texture};
 #[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
 #[reflect(Component, Default)]
 pub struct WorldEnvironment {
+    /// The `.env` file that sets the sky, sun, fog and effects.
     pub environment: AssetRef,
 }
 

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use egui_dock::{DockState, NodeIndex};
+use egui_dock::{DockState, Node, NodeIndex};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::sizes;
@@ -75,6 +75,41 @@ pub fn default_layout() -> DockState<EditorTab> {
     state
 }
 
+/// egui_dock has no per-tab minimum: after the dock is drawn, widen the
+/// Inspector leaf to `sizes::INSPECTOR_MIN_WIDTH` by moving the separator of
+/// its nearest horizontal split. Floating or absent Inspector: no-op.
+// shortcut: only the nearest horizontal split moves, so a split already at its own limit leaves the pane narrower; upgrade by walking further up.
+pub fn clamp_inspector_width(state: &mut DockState<EditorTab>) {
+    let tree = state.main_surface_mut();
+    let Some((leaf, _)) = tree.find_tab(&EditorTab::Inspector) else {
+        return;
+    };
+    let Some(width) = tree[leaf].rect().map(|r| r.width()) else {
+        return;
+    };
+    let deficit = sizes::INSPECTOR_MIN_WIDTH - width;
+    if deficit <= 0.0 {
+        return;
+    }
+    let mut child = leaf;
+    while let Some(parent) = child.parent() {
+        if let Node::Horizontal(split) = &mut tree[parent] {
+            let range = split.rect.width();
+            if range > 0.0 {
+                let shift = deficit / range;
+                let f = if child.is_right() {
+                    split.fraction - shift
+                } else {
+                    split.fraction + shift
+                };
+                split.fraction = f.clamp(0.0, 1.0);
+            }
+            return;
+        }
+        child = parent;
+    }
+}
+
 /// Saved-layout location, relative to the project root (git-ignored).
 pub fn layout_path() -> PathBuf {
     PathBuf::from(".melon/editor_layout.ron")
@@ -142,6 +177,87 @@ mod tests {
         let mut tabs: Vec<EditorTab> = state.iter_all_tabs().map(|(_, t)| *t).collect();
         tabs.sort_by_key(|t| *t as u8);
         tabs
+    }
+
+    struct Blank;
+    impl egui_dock::TabViewer for Blank {
+        type Tab = EditorTab;
+        fn title(&mut self, tab: &mut EditorTab) -> egui::WidgetText {
+            tab.title().into()
+        }
+        fn ui(&mut self, _: &mut egui::Ui, _: &mut EditorTab) {}
+    }
+
+    fn frame(ctx: &egui::Context, state: &mut DockState<EditorTab>, width: f32) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            egui_dock::DockArea::new(state).show_inside(ui, &mut Blank);
+        });
+    }
+
+    fn inspector_width(state: &mut DockState<EditorTab>) -> f32 {
+        let tree = state.main_surface_mut();
+        let (leaf, _) = tree.find_tab(&EditorTab::Inspector).unwrap();
+        tree[leaf].rect().unwrap().width()
+    }
+
+    /// Lay out at `width` with the Inspector share set to `inspector` px.
+    fn laid_out(width: f32, inspector: f32) -> (egui::Context, DockState<EditorTab>) {
+        let ctx = egui::Context::default();
+        let mut state = default_layout();
+        frame(&ctx, &mut state, width);
+        let tree = state.main_surface_mut();
+        let (leaf, _) = tree.find_tab(&EditorTab::Inspector).unwrap();
+        let parent = leaf.parent().unwrap();
+        if let Node::Horizontal(s) = &mut tree[parent] {
+            s.fraction = 1.0 - inspector / s.rect.width();
+        }
+        frame(&ctx, &mut state, width);
+        (ctx, state)
+    }
+
+    #[test]
+    fn inspector_pane_keeps_min_width() {
+        let (ctx, mut state) = laid_out(1600.0, 150.0);
+        assert!(inspector_width(&mut state) < 200.0);
+        clamp_inspector_width(&mut state);
+        frame(&ctx, &mut state, 1600.0);
+        let w = inspector_width(&mut state);
+        assert!(w >= sizes::INSPECTOR_MIN_WIDTH - 0.5, "{w}");
+    }
+
+    #[test]
+    fn wider_inspector_is_left_alone() {
+        let (ctx, mut state) = laid_out(1600.0, 500.0);
+        let before = inspector_width(&mut state);
+        clamp_inspector_width(&mut state);
+        frame(&ctx, &mut state, 1600.0);
+        assert!((inspector_width(&mut state) - before).abs() < 0.5);
+    }
+
+    #[test]
+    fn tiny_window_does_not_panic() {
+        let (ctx, mut state) = laid_out(200.0, 50.0);
+        clamp_inspector_width(&mut state);
+        frame(&ctx, &mut state, 200.0);
+        for node in state.main_surface().iter() {
+            if let Node::Horizontal(s) | Node::Vertical(s) = node {
+                assert!(s.fraction.is_finite() && (0.0..=1.0).contains(&s.fraction));
+            }
+        }
+    }
+
+    #[test]
+    fn missing_inspector_is_a_no_op() {
+        let mut state = DockState::new(vec![EditorTab::Scene]);
+        clamp_inspector_width(&mut state);
+        assert_eq!(open_tabs(&state), vec![EditorTab::Scene]);
     }
 
     #[test]
