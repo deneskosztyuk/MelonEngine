@@ -33,7 +33,7 @@ fn cargo(root: &Path, args: &[&str]) -> std::process::Output {
 #[test]
 #[ignore = "needs a GPU and a full engine build; run with --ignored"]
 fn generated_project_builds_hot_reloads_runs_and_passes_its_gate() {
-    let (parent, root) = common::generate("builds", "Demo");
+    let (_cleanup, root) = common::generate("builds", "Demo");
     let editor = "demo_editor";
 
     cargo(&root, &["build", "-p", editor]);
@@ -94,5 +94,4 @@ fn generated_project_builds_hot_reloads_runs_and_passes_its_gate() {
             "warnings",
         ],
     );
-    let _ = std::fs::remove_dir_all(parent);
 }

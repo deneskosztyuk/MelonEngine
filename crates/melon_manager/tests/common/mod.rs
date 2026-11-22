@@ -7,7 +7,16 @@ use melon_manager::template::{NewProject, create_project};
 
 /// Generates a project under a parent folder whose name has a space and an
 /// accent (the paths real users have). Returns (parent, project root).
-pub fn generate(tag: &str, name: &str) -> (PathBuf, PathBuf) {
+/// Removes the folder when dropped, also after a failed assert.
+pub struct Cleanup(pub PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn generate(tag: &str, name: &str) -> (Cleanup, PathBuf) {
     let parent = std::env::temp_dir().join(format!("melon é {tag} {}", std::process::id()));
     let _ = std::fs::remove_dir_all(&parent);
     std::fs::create_dir_all(&parent).unwrap();
@@ -18,7 +27,7 @@ pub fn generate(tag: &str, name: &str) -> (PathBuf, PathBuf) {
         git: false,
     };
     let made = create_project(&req, &engine_root()).expect("project is generated");
-    (parent, made.root)
+    (Cleanup(parent), made.root)
 }
 
 pub fn target_dir() -> &'static Path {

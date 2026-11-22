@@ -6,35 +6,39 @@
 mod common;
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use melon_core::PlayerSettings;
 use melon_core::package::{build_player, package_game};
 
-/// One generated project and its release player, built once for all tests.
-fn built() -> &'static (PathBuf, PathBuf) {
-    static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let (_, root) = common::generate("smoke", "SmokeGame");
-        let exe = build_player(
-            &root,
-            "smokegame_player",
-            &mut |line| eprintln!("{line}"),
-            &AtomicBool::new(false),
-        )
-        .expect("player builds");
-        (root, exe)
-    })
+/// A generated project and its release player. The player build lands in the
+/// project's own `target/package` (`build_player` fixes it), so the project is
+/// removed with the guard; all three checks share one build.
+fn built() -> (common::Cleanup, PathBuf, PathBuf) {
+    let (cleanup, root) = common::generate("smoke", "SmokeGame");
+    let exe = build_player(
+        &root,
+        "smokegame_player",
+        &mut |line| eprintln!("{line}"),
+        &AtomicBool::new(false),
+    )
+    .expect("player builds");
+    (cleanup, root, exe)
 }
 
 #[test]
 #[ignore = "needs a GPU and a full release build; run with --ignored"]
-fn packaged_game_starts_loads_its_scene_and_exits_cleanly() {
-    let (root, exe) = built();
+fn packaged_game_runs_and_bad_settings_are_survived() {
+    let (_cleanup, root, exe) = built();
+    packaged_game_starts_loads_its_scene_and_exits_cleanly(&root, &exe);
+    missing_startup_scene_logs_an_error_and_runs_an_empty_world(&exe);
+    invalid_window_size_falls_back_to_defaults_and_still_starts(&exe);
+}
+
+fn packaged_game_starts_loads_its_scene_and_exits_cleanly(root: &Path, exe: &Path) {
     let (settings, _) = PlayerSettings::load(&root.join("config/player.ron"));
     let out = root.join("out");
     let _ = std::fs::remove_dir_all(&out);
@@ -71,8 +75,7 @@ fn packaged_game_starts_loads_its_scene_and_exits_cleanly() {
 }
 
 /// Package a project whose `config/player.ron` is `player_ron` and run it.
-fn run_packaged(name: &str, player_ron: &str) -> (std::process::ExitStatus, String) {
-    let (_, exe) = built();
+fn run_packaged(exe: &Path, name: &str, player_ron: &str) -> (std::process::ExitStatus, String) {
     let root = std::env::temp_dir().join(format!("melon_smoke_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
@@ -94,10 +97,12 @@ fn run_packaged(name: &str, player_ron: &str) -> (std::process::ExitStatus, Stri
     )
 }
 
-#[test]
-#[ignore = "needs a GPU and a full release build; run with --ignored"]
-fn missing_startup_scene_logs_an_error_and_runs_an_empty_world() {
-    let (status, log) = run_packaged("NoScene", r#"(startup_scene: "assets/scenes/nope.ron")"#);
+fn missing_startup_scene_logs_an_error_and_runs_an_empty_world(exe: &Path) {
+    let (status, log) = run_packaged(
+        exe,
+        "NoScene",
+        r#"(startup_scene: "assets/scenes/nope.ron")"#,
+    );
     assert!(
         status.success(),
         "exit {status}; log:
@@ -115,10 +120,8 @@ fn missing_startup_scene_logs_an_error_and_runs_an_empty_world() {
     );
 }
 
-#[test]
-#[ignore = "needs a GPU and a full release build; run with --ignored"]
-fn invalid_window_size_falls_back_to_defaults_and_still_starts() {
-    let (status, log) = run_packaged("BadWindow", "(window_size: (0, 0))");
+fn invalid_window_size_falls_back_to_defaults_and_still_starts(exe: &Path) {
+    let (status, log) = run_packaged(exe, "BadWindow", "(window_size: (0, 0))");
     assert!(
         status.success(),
         "exit {status}; log:
