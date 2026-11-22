@@ -73,6 +73,8 @@ pub mod sizes {
     pub const REVERT_SLOT: f32 = 16.0;
     pub const INDENT: f32 = 10.0;
     pub const LEFT_PANE: f32 = 220.0;
+    /// Narrowest the Inspector pane may be dragged.
+    pub const INSPECTOR_MIN_WIDTH: f32 = 280.0;
     pub const RIGHT_PANE: f32 = 260.0;
     pub const BOTTOM_PANE: f32 = 200.0;
     pub const SETTINGS_WINDOW: egui::Vec2 = egui::vec2(720.0, 420.0);
@@ -194,6 +196,7 @@ mod tests {
     fn inspector_tokens() {
         assert_eq!(sizes::LABEL_FRACTION, 0.4);
         assert_eq!(sizes::INDENT, 10.0);
+        assert_eq!(sizes::INSPECTOR_MIN_WIDTH, 280.0);
         assert_eq!(colors::SECTION_FILLS.len(), 3);
         assert_eq!(colors::CATEGORY_TEXT, colors::TEXT);
         assert_eq!(colors::REVERT, colors::WARNING);

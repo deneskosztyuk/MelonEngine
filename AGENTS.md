@@ -265,6 +265,8 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   undoable. Glyphs must exist in egui's default fonts (a test checks:
   no `↩`, `⋮` or `🔗`). Add doc comments to new component fields (a test
   requires them).
+  The Inspector pane is at least `sizes::INSPECTOR_MIN_WIDTH` (280 px) wide:
+  `layout::clamp_inspector_width` moves its split after the dock is drawn.
 - **Inspector enum editing (`inspect.rs`, `reflect_ui`).** A unit enum is a
   combo (`id.with("combo")`, options `id.with(variant)`). An enum with payload
   variants gets a variant combo (click id `id.with("variant")`, options

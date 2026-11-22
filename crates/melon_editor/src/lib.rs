@@ -1739,6 +1739,7 @@ impl Editor {
                         },
                     );
             });
+        layout::clamp_inspector_width(&mut dock);
         self.dock = dock;
         self.cancel_hidden_rename();
         self.track_history(world, ui);
