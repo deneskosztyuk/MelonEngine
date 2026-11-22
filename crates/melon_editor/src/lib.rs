@@ -350,7 +350,9 @@ impl Editor {
         let Some(current) = &self.current_scene else {
             return;
         };
-        let Some(rel) = melon_core::assets::project_relative(&self.project_root, current) else {
+        let Some(rel) = melon_core::assets::project_relative(&self.project_root, current)
+            .filter(|rel| is_asset_scene(std::path::Path::new(rel)))
+        else {
             return;
         };
         let file = self.project_root.join(LAST_SCENE_FILE);
@@ -3096,13 +3098,17 @@ const LAST_SCENE_FILE: &str = ".melon/last_scene.txt";
 fn last_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
     let text = std::fs::read_to_string(root.join(LAST_SCENE_FILE)).ok()?;
     let rel = std::path::Path::new(text.trim());
-    let inside = rel.starts_with("assets")
+    let path = root.join(rel);
+    (is_asset_scene(rel) && path.is_file()).then_some(path)
+}
+
+/// A project-relative path of a `.ron` file under `assets/`, no `..`.
+fn is_asset_scene(rel: &std::path::Path) -> bool {
+    rel.starts_with("assets")
         && rel.extension().is_some_and(|e| e == "ron")
         && rel
             .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-    let path = root.join(rel);
-    (inside && path.is_file()).then_some(path)
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// `PlayerSettings::startup_scene`, if its file exists.
@@ -5256,6 +5262,15 @@ Connections:  {
     fn changing_the_scene_writes_last_scene_txt() {
         let (mut editor, _world, root) = browser_project("last_txt");
         editor.set_current_scene(root.join("assets/scenes/x.ron"));
+        let text = std::fs::read_to_string(root.join(".melon/last_scene.txt")).unwrap();
+        assert_eq!(text, "assets/scenes/x.ron");
+    }
+
+    #[test]
+    fn a_scene_outside_assets_is_not_remembered() {
+        let (mut editor, _world, root) = browser_project("last_outside");
+        editor.set_current_scene(root.join("assets/scenes/x.ron"));
+        editor.set_current_scene(root.join("config/y.ron"));
         let text = std::fs::read_to_string(root.join(".melon/last_scene.txt")).unwrap();
         assert_eq!(text, "assets/scenes/x.ron");
     }
