@@ -1,0 +1,15 @@
+[package]
+name = "{{crate}}"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib", "dylib"]
+
+[dependencies]
+melon_core.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

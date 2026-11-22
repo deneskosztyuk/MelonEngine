@@ -1,0 +1,19 @@
+[package]
+name = "{{crate}}_editor"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+melon_host = { workspace = true, default-features = false }
+{{crate}}.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[features]
+default = ["hot-reload"]
+editor = ["melon_host/editor"]
+hot-reload = ["melon_host/hot-reload"]
+
+[lints]
+workspace = true

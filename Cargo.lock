@@ -2387,7 +2387,9 @@ dependencies = [
 name = "melon_manager"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "melon_core",
+ "melon_editor",
  "ron",
  "serde",
 ]

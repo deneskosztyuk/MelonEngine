@@ -1,0 +1,45 @@
+# {{name}} task runner. Run `just --list` to see all commands.
+
+# Use PowerShell on Windows.
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+
+default:
+    @just --list
+
+# Format all crates.
+fmt:
+    cargo fmt --all
+
+# Gate: fmt-check + clippy + check, per package, also of the player build.
+gate:
+    cargo fmt --all --check
+    cargo clippy -p {{crate}} -p {{crate}}_editor --all-targets -- -D warnings
+    cargo clippy -p {{crate}}_editor --no-default-features --features editor -- -D warnings
+    cargo clippy -p {{crate}}_player --no-default-features -- -D warnings
+    cargo check -p {{crate}}_editor
+    cargo check -p {{crate}}_editor --no-default-features --features editor
+    cargo check -p {{crate}}_player --no-default-features
+
+# Run the tests of the game crate.
+test:
+    cargo test -p {{crate}}
+
+# Debug run of the editor with live reload of the game.
+dev-run:
+    cargo run -p {{crate}}_editor
+
+# Rebuild only the game; a running dev-run reloads it live.
+game:
+    cargo build -p {{crate}}_editor --lib
+
+# Release run of the editor, game linked statically (no live reload).
+run:
+    cargo run -p {{crate}}_editor --release --no-default-features --features editor
+
+# Run the game without the editor.
+play:
+    cargo run -p {{crate}}_player
+
+# Package the game into <out>/<GameName>/ (exe + game.pak).
+package out:
+    cargo run -p {{crate}}_editor --release --no-default-features --features editor -- --package {{out}}
