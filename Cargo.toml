@@ -6,6 +6,7 @@ members = [
     "crates/melon_physics",
     "crates/melon_audio",
     "crates/melon_editor",
+    "crates/melon_manager",
     "crates/melon_host",
     "crates/melon_test_game",
     "crates/melon_test_editor",
@@ -24,6 +25,7 @@ melon_render = { path = "crates/melon_render" }
 melon_physics = { path = "crates/melon_physics" }
 melon_audio = { path = "crates/melon_audio" }
 melon_editor = { path = "crates/melon_editor" }
+melon_manager = { path = "crates/melon_manager" }
 melon_test_game = { path = "crates/melon_test_game" }
 melon_test_editor = { path = "crates/melon_test_editor" }
 
