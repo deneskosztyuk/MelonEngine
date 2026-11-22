@@ -51,6 +51,14 @@ pub struct Launch {
     script: Option<VecDeque<Phase>>,
 }
 
+/// Cargo jobs for a build the manager starts: two cores stay free, at least 1.
+/// The user's own `CARGO_BUILD_JOBS` wins (`None`: leave it alone).
+pub fn build_jobs(existing: Option<std::ffi::OsString>, cores: usize) -> Option<String> {
+    existing
+        .is_none()
+        .then(|| cores.saturating_sub(2).max(1).to_string())
+}
+
 impl Launch {
     pub fn spawn(
         project: &Path,
@@ -69,6 +77,10 @@ impl Launch {
             .env("MELON_MANAGER_EXE", manager_exe)
             .env("CARGO_TERM_PROGRESS_WHEN", "always")
             .env("CARGO_TERM_PROGRESS_WIDTH", "80");
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if let Some(jobs) = build_jobs(std::env::var_os("CARGO_BUILD_JOBS"), cores) {
+            cmd.env("CARGO_BUILD_JOBS", jobs);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -242,6 +254,14 @@ pub fn first_error(lines: &VecDeque<String>) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_jobs_leaves_two_cores() {
+        assert_eq!(build_jobs(None, 16), Some("14".into()));
+        assert_eq!(build_jobs(None, 2), Some("1".into()));
+        assert_eq!(build_jobs(None, 1), Some("1".into()));
+        assert_eq!(build_jobs(Some("3".into()), 16), None);
+    }
 
     fn fake(mode: &str) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());

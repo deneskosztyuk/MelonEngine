@@ -620,6 +620,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   The exe writes `manager_path.txt` beside it for the editor. Window: own wgpu
   surface (FIFO, no `melon_render`), egui through `EditorOverlay::run_ui`, redraw
   on events plus egui's repaint requests (`ControlFlow::Wait`; no frame pacing).
+  Builds it starts use cores - 2 cargo jobs (at least 1) unless `CARGO_BUILD_JOBS` is set.
   Rows refresh on start and on window focus. All list logic is
   `ManagerState::apply` (tests there); `list_view.rs` only draws and emits
   `Action`s. Sizes `theme::sizes::MANAGER_*`. Manual check: `just manager` with
