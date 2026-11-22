@@ -163,7 +163,7 @@ Status marks:
 - 🟡 Import pipeline: glTF, FBX, images (png / jpg / hdr), audio with fixed rules; no per-asset
   import settings.
 - 🟡 Packaging: Windows only; no custom exe icon or version stamp; each
-  build also compiles the unused `melon_game` dylib.
+  build also compiles the unused `melon_test_game` dylib.
 
 ### Tooling & Agent-friendliness
 

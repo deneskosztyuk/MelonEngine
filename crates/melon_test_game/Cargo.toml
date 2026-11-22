@@ -1,5 +1,5 @@
 [package]
-name = "melon_game"
+name = "melon_test_game"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

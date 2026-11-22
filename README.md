@@ -24,23 +24,24 @@ v0.1 — released.
 | `melon_render` | wgpu device/swapchain, pipelines, meshes, glTF loading, WGSL shaders. Frame: sun shadow pass, 3D pass into an HDR target, then a tonemap pass onto the display, then an overlay pass (solid editor shapes such as the gizmo) |
 | `melon_physics` | rapier3d wrapper + transform sync systems |
 | `melon_editor` | egui-wgpu debug overlay (FPS, inspector, gizmos) |
-| `melon_host` | Binary crate: winit event loop, wires all systems, loads the game plugin |
-| `melon_game` | Game plugin (`GamePlugin`): game logic, live-reloaded in dev builds |
+| `melon_host` | Library: winit event loop, wires all systems, loads the game plugin |
+| `melon_test_editor` | Editor exe for the test game |
+| `melon_test_game` | Game plugin (`GamePlugin`): game logic, live-reloaded in dev builds |
 
 ## Run
 
 Dev build with hot reload:
 
 ```sh
-cargo run -p melon_host
+cargo run -p melon_test_editor
 ```
 
-Hot reload: while it runs, edit `crates/melon_game` and rebuild only the game
+Hot reload: while it runs, edit `crates/melon_test_game` and rebuild only the game
 crate. The editor reloads the game plugin and the Console shows "Game plugin
 reloaded"; the scene stays as it is.
 
 ```sh
-just game      # cargo build -p melon_host --lib
+just game      # cargo build -p melon_test_editor --lib
 ```
 
 Changing the fields of any game component **or resource** type needs a
@@ -51,7 +52,7 @@ always restart. `build` must be idempotent: only `add_systems`,
 hooks from `build` repeats on every reload (a second hook registration panics).
 
 `cargo test` / `just test` while a dev-run is open rewrites
-`target/debug/melon_game.dll` with other features; the running host refuses
+`target/debug/melon_test_game.dll` with other features; the running host refuses
 that reload (fingerprint error). Run `just game` again.
 
 Or via the justfile:
@@ -59,15 +60,6 @@ Or via the justfile:
 ```sh
 just run       # gate (fmt + clippy + check) then run
 just fast-run  # skip gate, run immediately
-```
-
-## Ship build
-
-Release build with hot reload disabled (statically links melon_game):
-
-```sh
-just ship       # cargo build -p melon_host --release --no-default-features
-just ship-run   # cargo run -p melon_host --release --no-default-features
 ```
 
 ## Controls
@@ -157,7 +149,7 @@ Editor:
 The editor opens in edit mode. Pass `--play` to start playing right away:
 
 ```sh
-cargo run -p melon_host -- --play
+cargo run -p melon_test_editor -- --play
 ```
 
 ## Assets

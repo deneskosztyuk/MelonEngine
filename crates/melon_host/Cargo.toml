@@ -23,9 +23,9 @@ tracing-log.workspace = true
 egui = { workspace = true, optional = true }
 libloading = { workspace = true, optional = true }
 
-# Only so cargo builds the melon_game dylib beside the test exe (game_loader tests).
+# Only so cargo builds the melon_test_game dylib beside the test exe (game_loader tests).
 [dev-dependencies]
-melon_game.workspace = true
+melon_test_game.workspace = true
 
 [features]
 # `--no-default-features` is the player: no editor linked, game plugin linked statically.

@@ -7,7 +7,8 @@ members = [
     "crates/melon_audio",
     "crates/melon_editor",
     "crates/melon_host",
-    "crates/melon_game",
+    "crates/melon_test_game",
+    "crates/melon_test_editor",
 ]
 
 [workspace.package]
@@ -23,7 +24,8 @@ melon_render = { path = "crates/melon_render" }
 melon_physics = { path = "crates/melon_physics" }
 melon_audio = { path = "crates/melon_audio" }
 melon_editor = { path = "crates/melon_editor" }
-melon_game = { path = "crates/melon_game" }
+melon_test_game = { path = "crates/melon_test_game" }
+melon_test_editor = { path = "crates/melon_test_editor" }
 
 bevy_ecs = "0.19"
 bevy_reflect = { version = "0.19", default-features = false, features = ["std"] }

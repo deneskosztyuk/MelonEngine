@@ -19,11 +19,13 @@ fmt-check:
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p melon_host --no-default-features -- -D warnings
+    cargo clippy -p melon_test_editor --no-default-features --features editor -- -D warnings
 
 # Compile-check all crates and the player build (gate).
 check:
     cargo check --workspace
     cargo check -p melon_host --no-default-features
+    cargo check -p melon_test_editor --no-default-features --features editor
 
 # Full gate: fmt-check + clippy + check. Run before commit and before run.
 gate: fmt-check clippy check
@@ -39,38 +41,23 @@ snapshot view="overview":
 # Run the engine in release mode (game plugin linked statically, no live reload).
 # Runs the gate first; only launches if gate passes.
 run: gate
-    cargo run -p melon_host --release --no-default-features --features editor
+    cargo run -p melon_test_editor --release --no-default-features --features editor
 
 # Fast run — skip the gate, release build (use during active dev).
 fast-run:
-    cargo run -p melon_host --release --no-default-features --features editor
+    cargo run -p melon_test_editor --release --no-default-features --features editor
 
-# Debug run — with live reload of the melon_game plugin. Use for game logic dev.
+# Debug run — with live reload of the melon_test_game plugin. Use for game logic dev.
 dev-run: gate
-    cargo run -p melon_host
+    cargo run -p melon_test_editor
 
 # Rebuild only the game plugin (same profile and features as dev-run); a running
 # dev-run reloads it live. The running host exe is locked, so only the game crate
-# rebuilds: the host's empty lib target builds its dependencies without linking
-# the exe. `cargo build -p melon_game` alone resolves other dependency features,
+# rebuilds: the editor's empty lib target builds its dependencies without linking
+# the exe. `cargo build -p melon_test_game` alone resolves other dependency features,
 # and the host refuses that library (ABI fingerprint mismatch).
 game:
-    cargo build -p melon_host --lib
-
-# Ship build — release, live reload disabled (statically links melon_game).
-ship:
-    cargo build -p melon_host --release --no-default-features --features editor
-
-# Run the ship build.
-ship-run:
-    cargo run -p melon_host --release --no-default-features --features editor
-
-# Package the game: build the player (release, no editor, static C runtime) and
-# write <out>/<GameName>/ with the executable and game.pak. The folder runs on a
-# PC without Rust or the Windows SDK. Same as the editor's File > Build.
-# Extra flags pass through: `just package "D:/My Games" --no-build`.
-package out *flags:
-    cargo run -p melon_host --no-default-features --bin melon_package -- "{{out}}" {{flags}}
+    cargo build -p melon_test_editor --lib
 
 # Run the renderer's GPU tests with the DX12 FXC shader compiler, the one the
 # packaged player uses (the default looks for the Windows SDK's dxcompiler.dll).
