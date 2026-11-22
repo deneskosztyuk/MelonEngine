@@ -806,7 +806,7 @@ pub fn vector_ui(
             0.0
         };
         let width = ((ui.available_width() - chain - n as f32 * (10.0 + 2.0 * spacing)) / n as f32)
-            .max(36.0);
+            .max(0.0);
         for (i, (letter, color)) in AXES.into_iter().take(n).enumerate() {
             ui.label(egui::RichText::new(letter).color(color).strong());
             ui.allocate_ui(egui::vec2(width, theme::sizes::INPUT_HEIGHT), |ui| {

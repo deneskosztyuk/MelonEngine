@@ -13,9 +13,22 @@ use crate::theme;
 /// Longest tooltip, in characters.
 const TOOLTIP_CHARS: usize = 200;
 
-/// `inner_angle` -> "Inner angle".
+/// Words kept upper-case by `sentence_case`.
+const ACRONYMS: [&str; 13] = [
+    "ao", "gi", "ssao", "ssgi", "ddgi", "lod", "hdr", "ibl", "msaa", "fov", "uv", "id", "rgb",
+];
+
+/// `inner_angle` -> "Inner angle"; whole-word acronyms stay upper-case
+/// (`gi_intensity` -> "GI intensity").
 pub fn sentence_case(field: &str) -> String {
-    let text = field.replace('_', " ");
+    let words: Vec<String> = field
+        .split('_')
+        .map(|w| match w {
+            w if ACRONYMS.contains(&w) => w.to_uppercase(),
+            w => w.to_string(),
+        })
+        .collect();
+    let text = words.join(" ");
     let mut chars = text.chars();
     chars
         .next()
@@ -224,19 +237,36 @@ pub fn property_row(
             vec2(label_width, theme::sizes::ROW_HEIGHT),
             Layout::left_to_right(Align::Center),
             |ui| {
-                let mut text = ui.add(egui::Label::new(label).truncate().sense(Sense::click()));
-                if let Some(doc) = doc.filter(|d| !d.trim().is_empty()) {
-                    text = text.on_hover_text(tooltip(doc));
-                }
+                // The allocation shrinks to its content: pin it to the column.
+                ui.set_min_width(label_width);
                 let revertable = default.filter(|d| differs(value, *d));
-                if let Some(default) = revertable {
-                    let arrow = egui::RichText::new("\u{21ba}").color(theme::colors::REVERT);
-                    let revert = id_label(ui, id.with("revert"), arrow, false)
-                        .on_hover_text("Revert to default");
-                    if revert.clicked() && value.try_apply(default).is_ok() {
-                        changed = true;
-                    }
-                }
+                // Right to left: the arrow's slot first, the label gets the rest.
+                let text = ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(theme::sizes::REVERT_SLOT, theme::sizes::ROW_HEIGHT),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                let Some(default) = revertable else { return };
+                                let arrow =
+                                    egui::RichText::new("\u{21ba}").color(theme::colors::REVERT);
+                                let revert = id_label(ui, id.with("revert"), arrow, false)
+                                    .on_hover_text("Revert to default");
+                                if revert.clicked() && value.try_apply(default).is_ok() {
+                                    changed = true;
+                                }
+                            },
+                        );
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(label).truncate().sense(Sense::click()))
+                        })
+                        .inner
+                    })
+                    .inner;
+                let text = match doc.filter(|d| !d.trim().is_empty()) {
+                    Some(doc) => text.on_hover_text(tooltip(doc)),
+                    None => text,
+                };
                 text.context_menu(|ui| {
                     let ctx = ui.ctx().clone();
                     if id_label(ui, id.with("menu_copy"), "Copy Value", false).clicked() {
@@ -487,6 +517,69 @@ mod tests {
         assert_eq!(title_case("SpotLight"), "Spot Light");
         assert_eq!(title_case("AudioSource"), "Audio Source");
         assert_eq!(title_case("Transform"), "Transform");
+    }
+
+    #[test]
+    fn sentence_case_keeps_acronyms() {
+        assert_eq!(sentence_case("ao"), "AO");
+        assert_eq!(sentence_case("gi"), "GI");
+        assert_eq!(sentence_case("gi_intensity"), "GI intensity");
+        assert_eq!(sentence_case("sky_hdr_ibl"), "Sky HDR IBL");
+        assert_eq!(sentence_case("ssao_radius"), "SSAO radius");
+        assert_eq!(sentence_case("fov"), "FOV");
+        assert_eq!(sentence_case("idle"), "Idle");
+        assert_eq!(sentence_case("grid_size"), "Grid size");
+    }
+
+    #[test]
+    fn editors_align_in_a_card() {
+        let ctx = egui::Context::default();
+        let reg = registry();
+        let mut values = [1.0f32, 2.0, 3.0];
+        let labels = [
+            "Scale",
+            "Wind direction",
+            "A rather long label that must truncate",
+        ];
+        let run = |values: &mut [f32; 3]| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(260.0, 400.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                let mut cx = Cx::new(&reg, "", "P", Id::new("fold"));
+                for (i, v) in values.iter_mut().enumerate() {
+                    // Row 0 matches its default; the others show a revert arrow.
+                    let default = if i == 0 { *v } else { 0.0f32 };
+                    property_row(
+                        ui,
+                        &mut cx,
+                        Id::new(("row", i)),
+                        labels[i],
+                        None,
+                        v,
+                        Some(&default),
+                        |ui, _| {
+                            ui.add(egui::Slider::new(&mut 0.5f32, 0.0..=1.0));
+                            false
+                        },
+                    );
+                }
+            });
+        };
+        for _ in 0..3 {
+            run(&mut values);
+        }
+        let xs: Vec<f32> = (0..3)
+            .map(|i| ctx.read_response(Id::new(("row", i))).unwrap().rect.left())
+            .collect();
+        assert!(
+            (xs[0] - xs[1]).abs() < 0.5 && (xs[1] - xs[2]).abs() < 0.5,
+            "{xs:?}"
+        );
     }
 
     #[test]
@@ -786,8 +879,8 @@ mod tests {
     fn copy_property_path_text() {
         let mut h = Harness::new();
         h.row(vec![]);
-        let label = h.center(row_id()).x; // editor column; the label is left of it
-        let pos = egui::pos2(label / 4.0, h.center(row_id()).y);
+        // The label text starts at the left edge of the column.
+        let pos = egui::pos2(10.0, h.center(row_id()).y);
         h.row(vec![Event::PointerMoved(pos)]);
         h.row(vec![Harness::button(pos, PointerButton::Secondary, true)]);
         h.row(vec![Harness::button(pos, PointerButton::Secondary, false)]);

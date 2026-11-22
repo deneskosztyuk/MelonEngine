@@ -6290,6 +6290,7 @@ Connections:  {
         entity: Entity,
         ctx: egui::Context,
         time: f64,
+        width: f32,
     }
 
     impl InspectorHarness {
@@ -6302,6 +6303,7 @@ Connections:  {
                 entity,
                 ctx: egui::Context::default(),
                 time: 0.0,
+                width: 700.0,
             };
             // egui's first frame is a sizing pass: clicks need a second one.
             h.frame(Vec::new());
@@ -6314,7 +6316,7 @@ Connections:  {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(700.0, 900.0),
+                    egui::vec2(self.width, 900.0),
                 )),
                 time: Some(self.time),
                 events,
@@ -6442,6 +6444,77 @@ Connections:  {
         fn open_add_component(&mut self) {
             self.click(egui::Id::new("inspector_add_component"));
         }
+    }
+
+    /// Rightmost edge of every widget drawn in the last pass.
+    fn widest_right(ctx: &egui::Context) -> (f32, egui::Id) {
+        ctx.viewport(|v| {
+            v.prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, rects)| rects.iter())
+                .map(|w| (w.rect.right(), w.id))
+                .fold((0.0, egui::Id::NULL), |a, b| if b.0 > a.0 { b } else { a })
+        })
+    }
+
+    #[test]
+    fn inspector_fits_when_narrowed() {
+        let root = std::env::temp_dir().join(format!("melon_narrow_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        melon_core::EnvironmentAsset::default()
+            .save(&root.join("assets/a.env"))
+            .unwrap();
+        let mut world = melon_core::Core::new().world;
+        world.insert_resource(AssetServer::new(root.clone()));
+        let e = world
+            .spawn((
+                Name("E".to_string()),
+                Transform::default(),
+                melon_core::PointLight::default(),
+                melon_core::WorldEnvironment {
+                    environment: melon_core::AssetRef {
+                        guid: String::new(),
+                        path: "assets/a.env".to_string(),
+                    },
+                },
+            ))
+            .id();
+        let mut h = InspectorHarness::new(world, e);
+        h.editor.set_project_root(&root);
+        // A fresh context: the card caches a file it could not find.
+        h.ctx = egui::Context::default();
+        let fold = egui::Id::new(("environment_card", "assets/a.env"));
+        for name in ["sun", "clouds"] {
+            let open = fold.with(egui::Id::new(("environment_section", name)));
+            h.ctx.data_mut(|d| d.insert_temp(open, true));
+        }
+        for width in [420.0, 220.0, 200.0] {
+            for _ in 0..4 {
+                h.time += 0.05;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    time: Some(h.time),
+                    ..Default::default()
+                };
+                let (editor, world) = (&mut h.editor, &mut h.world);
+                let _ = h.ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| editor.build_inspector(world, ui));
+                });
+            }
+            let wind =
+                egui::Id::new(("environment_fields", "assets/a.env", "clouds")).with("wind_speed");
+            assert!(h.has(wind), "the card is open");
+            let (right, id) = widest_right(&h.ctx);
+            assert!(right <= width + 0.5, "{width}: {right} id {id:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn entity_with(bundle: impl bevy_ecs::bundle::Bundle) -> InspectorHarness {

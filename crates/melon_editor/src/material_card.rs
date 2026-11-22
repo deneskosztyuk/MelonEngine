@@ -322,6 +322,10 @@ mod tests {
             time += 0.05;
             let _ = ctx.run_ui(
                 egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 900.0),
+                    )),
                     time: Some(time),
                     events,
                     ..Default::default()

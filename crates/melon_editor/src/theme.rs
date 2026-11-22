@@ -69,6 +69,8 @@ pub mod sizes {
     /// Inspector property rows: share of the width the label column takes,
     /// and the indent of a nested section.
     pub const LABEL_FRACTION: f32 = 0.4;
+    /// Right end of the label column kept for the revert arrow.
+    pub const REVERT_SLOT: f32 = 16.0;
     pub const INDENT: f32 = 10.0;
     pub const LEFT_PANE: f32 = 220.0;
     pub const RIGHT_PANE: f32 = 260.0;
