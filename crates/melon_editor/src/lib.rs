@@ -6517,6 +6517,63 @@ Connections:  {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn enum_payload_and_list_rows_fit_and_align() {
+        let mut world = melon_core::Core::new().world;
+        let slot = melon_core::MaterialSlot {
+            guid: String::new(),
+            path: "assets/materials/some_long_material_name.mat".to_string(),
+        };
+        let e = world
+            .spawn((
+                Name("E".to_string()),
+                Transform::default(),
+                melon_core::Collider {
+                    shape: melon_core::ColliderShape::Capsule {
+                        half_height: 0.5,
+                        radius: 0.3,
+                    },
+                    ..Default::default()
+                },
+                melon_core::MeshMaterials {
+                    parts: vec![slot.clone(), slot],
+                },
+            ))
+            .id();
+        let mut h = InspectorHarness::new(world, e);
+        for width in [420.0, 220.0, 200.0] {
+            for _ in 0..4 {
+                h.time += 0.05;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.0),
+                    )),
+                    time: Some(h.time),
+                    ..Default::default()
+                };
+                let (editor, world) = (&mut h.editor, &mut h.world);
+                let _ = h.ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| editor.build_inspector(world, ui));
+                });
+            }
+            let (right, id) = widest_right(&h.ctx);
+            assert!(right <= width + 0.5, "{width}: {right} id {id:?}");
+            let card = card_id::<melon_core::Collider>();
+            let x = |id: egui::Id| h.ctx.read_response(id).expect("editor").rect.left();
+            let (radius, friction) = (
+                x(card.with("shape").with("radius")),
+                x(card.with("friction")),
+            );
+            assert!(
+                (radius - friction).abs() < 0.5,
+                "{width}: {radius} vs {friction}"
+            );
+        }
+    }
+
     fn entity_with(bundle: impl bevy_ecs::bundle::Bundle) -> InspectorHarness {
         let mut world = melon_core::Core::new().world;
         let e = world

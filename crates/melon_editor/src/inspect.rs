@@ -309,6 +309,7 @@ fn widget_ui(
                     let combo = egui::ComboBox::from_id_salt(id.with(i))
                         .selected_text(text)
                         .width(ui.available_width())
+                        .truncate()
                         .show_ui(ui, |ui| {
                             if ui
                                 .selectable_label(current.is_empty(), "Keep glTF material")
@@ -452,6 +453,13 @@ fn is_glam(v: &dyn PartialReflect) -> bool {
         || v.try_downcast_ref::<Quat>().is_some()
 }
 
+/// An enum (not an `Option`) with at least one variant that carries fields.
+fn is_payload_enum(v: &dyn PartialReflect) -> bool {
+    !v.reflect_type_path().starts_with("core::option::Option<")
+        && matches!(v.get_represented_type_info(), Some(TypeInfo::Enum(info))
+            if info.iter().any(|v| !matches!(v, VariantInfo::Unit(_))))
+}
+
 fn is_plain_struct(v: &dyn PartialReflect) -> bool {
     matches!(
         v.reflect_ref(),
@@ -498,6 +506,8 @@ fn fields_ui(
             section(ui, cx, row, &label, changes, None, |ui, cx| {
                 fields_ui(ui, cx, row, &mut *field, sub_default, &FieldWidgets::new())
             })
+        } else if widget.is_none() && is_payload_enum(field) {
+            payload_enum_rows(ui, cx, row, &label, docs, field, sub_default)
         } else if let Some(shown) = widget
             .is_none()
             .then(|| option_section(ui, cx, row, &label, &mut *field, sub_default))
@@ -707,7 +717,10 @@ fn value_ui(
         return ui.checkbox(v, "On").changed();
     }
     if let Some(v) = value.try_downcast_mut::<String>() {
-        return ui.text_edit_singleline(v).changed();
+        let width = ui.available_width();
+        return ui
+            .add(egui::TextEdit::singleline(v).desired_width(width))
+            .changed();
     }
     // Remote-reflected glam fields report the wrapper's type path
     // (`Vec3Reflect`) but downcast to the glam type itself.
@@ -888,18 +901,16 @@ fn unit_enum_ui(ui: &mut egui::Ui, id: egui::Id, e: &mut dyn Enum, names: &[&str
 }
 
 /// Variant dropdown (the combo carries the fixed id `id.with("variant")`,
-/// options `id.with(variant)`), then only the active variant's fields, each
-/// with the id `id.with(field)`. Switching inserts the new variant with the
-/// values `ReflectVariantDefaults` supplies, else default field values.
-fn payload_enum_ui(
+/// options `id.with(variant)`). `Some(changed)` when a variant was picked
+/// and applied: the values `ReflectVariantDefaults` supplies, else default
+/// field values.
+fn variant_combo(
     ui: &mut egui::Ui,
     id: egui::Id,
     e: &mut dyn Enum,
     registry: &TypeRegistry,
-) -> bool {
-    let Some(info) = e.get_represented_enum_info() else {
-        return false;
-    };
+) -> Option<bool> {
+    let info = e.get_represented_enum_info()?;
     let current = e.variant_name().to_string();
     let mut picked = None;
     ui.vertical(|ui| {
@@ -920,48 +931,89 @@ fn payload_enum_ui(
             egui::Sense::hover(),
         );
     });
-    if let Some(name) = picked
-        && let Some(variant) = info.variant(name)
-    {
-        // The type's own values for the variant, else every field at its default.
-        let supplied = registry
-            .get_type_data::<ReflectVariantDefaults>(info.type_id())
-            .and_then(|d| d.variant_default(name));
-        return match supplied {
-            Some(value) => e.try_apply(&*value).is_ok(),
-            None => e
-                .try_apply(&DynamicEnum::new(name, default_variant(variant, registry)))
-                .is_ok(),
-        };
-    }
+    let name = picked?;
+    let variant = info.variant(name)?;
+    let supplied = registry
+        .get_type_data::<ReflectVariantDefaults>(info.type_id())
+        .and_then(|d| d.variant_default(name));
+    Some(match supplied {
+        Some(value) => e.try_apply(&*value).is_ok(),
+        None => e
+            .try_apply(&DynamicEnum::new(name, default_variant(variant, registry)))
+            .is_ok(),
+    })
+}
+
+/// The active variant's fields, one property row each (id `id.with(field)`).
+fn payload_rows(ui: &mut egui::Ui, cx: &mut Cx, id: egui::Id, e: &mut dyn Enum) -> bool {
+    let registry = cx.registry;
+    let Some(info) = e.get_represented_enum_info() else {
+        return false;
+    };
+    let current = e.variant_name().to_string();
     let mut changed = false;
-    let count = e.field_len();
-    if count > 0 {
-        egui::Grid::new(id.with("fields"))
-            .num_columns(2)
-            .spacing([theme::sizes::SPACING; 2])
-            .show(ui, |ui| {
-                for i in 0..count {
-                    let name = e.name_at(i).map_or_else(|| i.to_string(), str::to_string);
-                    let Some(field) = e.field_at_mut(i) else {
-                        continue;
-                    };
-                    let meta = match info.variant(&current) {
-                        Some(VariantInfo::Struct(v)) => v.field(&name),
-                        _ => None,
-                    };
-                    let hint = meta.and_then(|f| f.custom_attributes().get::<EditHint>().copied());
-                    let label = ui.label(&name);
-                    if let Some(docs) = meta.and_then(|f| f.docs()) {
-                        label.on_hover_text(docs.trim());
-                    }
-                    let row = id.with(name.as_str());
-                    let editor = ui.scope(|ui| value_ui(ui, row, field, registry, hint.as_ref()));
-                    ui.interact(editor.response.rect, row, egui::Sense::hover());
-                    changed |= editor.inner;
-                    ui.end_row();
-                }
-            });
+    for i in 0..e.field_len() {
+        let name = e.name_at(i).map_or_else(|| i.to_string(), str::to_string);
+        let Some(field) = e.field_at_mut(i) else {
+            continue;
+        };
+        let meta = match info.variant(&current) {
+            Some(VariantInfo::Struct(v)) => v.field(&name),
+            _ => None,
+        };
+        let hint = meta.and_then(|f| f.custom_attributes().get::<EditHint>().copied());
+        let docs = meta.and_then(|f| f.docs());
+        let row = id.with(name.as_str());
+        let path_len = cx.path.len();
+        cx.path.push('.');
+        cx.path.push_str(&name);
+        changed |= property_row(ui, cx, row, &name, docs, field, None, |ui, field| {
+            value_ui(ui, row, field, registry, hint.as_ref())
+        });
+        cx.path.truncate(path_len);
+    }
+    changed
+}
+
+/// Variant dropdown, then the active variant's fields, as a nested block
+/// (an enum edited as one value, e.g. in a list).
+fn payload_enum_ui(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    e: &mut dyn Enum,
+    registry: &TypeRegistry,
+) -> bool {
+    if let Some(changed) = variant_combo(ui, id, e, registry) {
+        return changed;
+    }
+    let mut cx = Cx::new(registry, "", "", id);
+    payload_rows(ui, &mut cx, id, e)
+}
+
+/// An enum with payload variants as a card row: its variant dropdown, then
+/// the fields as rows of the same card (same label column).
+fn payload_enum_rows(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    row: egui::Id,
+    label: &str,
+    docs: Option<&str>,
+    field: &mut dyn PartialReflect,
+    default: Option<&dyn PartialReflect>,
+) -> bool {
+    let registry = cx.registry;
+    let mut picked = None;
+    let mut changed = property_row(ui, cx, row, label, docs, field, default, |ui, f| {
+        let ReflectMut::Enum(e) = f.reflect_mut() else {
+            return false;
+        };
+        picked = variant_combo(ui, row, e, registry);
+        picked.unwrap_or(false)
+    });
+    if picked.is_none()
+        && let ReflectMut::Enum(e) = field.reflect_mut()
+    {
+        changed |= payload_rows(ui, cx, row, e);
     }
     changed
 }
@@ -1072,7 +1124,7 @@ fn list_ui(ui: &mut egui::Ui, id: egui::Id, list: &mut dyn List, registry: &Type
             ui.horizontal(|ui| {
                 if let Some(element) = list.get_mut(i) {
                     // Leave room for the remove button.
-                    let width = (ui.available_width() - 2.0 * theme::sizes::INPUT_HEIGHT).max(48.0);
+                    let width = (ui.available_width() - 2.0 * theme::sizes::INPUT_HEIGHT).max(0.0);
                     ui.allocate_ui(egui::vec2(width, theme::sizes::INPUT_HEIGHT), |ui| {
                         changed |= value_ui(ui, item, element, registry, None);
                     });
