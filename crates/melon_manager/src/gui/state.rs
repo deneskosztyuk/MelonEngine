@@ -2,7 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use melon_core::project::ProjectFile;
+
+use super::new_dialog::{NewDialog, default_parent};
 use crate::store::{ProjectList, Row, Sort, read_row, visible};
+use crate::template::{NewProject, create_project};
 
 /// Rows moved by PageUp / PageDown.
 const PAGE: usize = 10;
@@ -11,7 +15,25 @@ pub enum View {
     List,
 }
 
+/// What a folder picker running on its own thread is for.
+pub enum PickKind {
+    Import,
+    Locate(PathBuf),
+    Browse,
+}
+
+struct Pick {
+    kind: PickKind,
+    rx: std::sync::mpsc::Receiver<Option<PathBuf>>,
+}
+
 pub enum Action {
+    NewProject,
+    Import,
+    Locate,
+    BrowseParent,
+    Create,
+    CancelDialog,
     Select(PathBuf),
     Open,
     OpenFolder,
@@ -35,6 +57,8 @@ pub struct ManagerState {
     pub typing: bool,
     /// Set when a key moved the selection; the view scrolls to it and clears it.
     pub reveal_selected: bool,
+    pub dialog: Option<NewDialog>,
+    pick: Option<Pick>,
     pub engine_root: PathBuf,
     projects_file: PathBuf,
 }
@@ -52,6 +76,8 @@ impl ManagerState {
             focus_filter: true,
             typing: false,
             reveal_selected: false,
+            dialog: None,
+            pick: None,
             engine_root,
             projects_file,
         };
@@ -101,12 +127,171 @@ impl ManagerState {
         }
     }
 
+    /// Runs a folder picker on a thread (the UI never blocks); `poll_pick` collects it.
+    fn start_pick(&mut self, kind: PickKind, start: Option<PathBuf>) {
+        if self.pick.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(dir) = start.filter(|d| d.is_dir()) {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_folder());
+        });
+        self.pick = Some(Pick { kind, rx });
+    }
+
+    /// Handles a finished picker. True while one is still open.
+    pub fn poll_pick(&mut self) -> bool {
+        let Some(pick) = self.pick.take() else {
+            return false;
+        };
+        match pick.rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pick = Some(pick);
+                return true;
+            }
+            // Cancelled, or the dialog thread died.
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Ok(Some(folder)) => match pick.kind {
+                PickKind::Import => self.import_folder(folder),
+                PickKind::Locate(old) => self.locate_folder(&old, folder),
+                PickKind::Browse => {
+                    if let Some(d) = &mut self.dialog {
+                        d.parent = folder;
+                        d.update_preview(&self.engine_root);
+                    }
+                }
+            },
+        }
+        false
+    }
+
+    /// Adds the project in `folder`; the status line says why not.
+    pub fn import_folder(&mut self, folder: PathBuf) {
+        let file = match ProjectFile::load(&folder) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status = Some(e.to_string());
+                return;
+            }
+        };
+        if let Err(e) = self.list.add(folder) {
+            self.status = Some(e);
+            return;
+        }
+        self.show_new_entry();
+        self.changed();
+        if self.status.is_none() {
+            self.status = Some(format!("Added {}", file.name));
+        }
+    }
+
+    /// Points the entry at `old` to `folder`, which must hold a project file.
+    pub fn locate_folder(&mut self, old: &Path, folder: PathBuf) {
+        let file = match ProjectFile::load(&folder) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status = Some(e.to_string());
+                return;
+            }
+        };
+        let mut other = self.list.clone();
+        other.remove(old);
+        if let Err(e) = other.add(folder) {
+            self.status = Some(e);
+            return;
+        }
+        let new = other.entries.pop().expect("add pushed an entry").path;
+        if let Some(e) = self.list.entries.iter_mut().find(|e| e.path == old) {
+            e.path = new.clone();
+        }
+        self.selected = Some(new);
+        self.changed();
+        if self.status.is_none() {
+            self.status = Some(format!("Located {}", file.name));
+        }
+    }
+
+    /// Selects the entry just added, and clears a filter that would hide it.
+    fn show_new_entry(&mut self) {
+        self.selected = self.list.entries.last().map(|e| e.path.clone());
+        self.filter.clear();
+        self.reveal_selected = true;
+    }
+
+    fn create(&mut self) {
+        let Some(d) = self.dialog.as_mut() else {
+            return;
+        };
+        d.update_preview(&self.engine_root);
+        if d.preview.is_err() {
+            return;
+        }
+        if d.parent == d.default_parent
+            && !d.parent.exists()
+            && let Err(e) = std::fs::create_dir_all(&d.parent)
+        {
+            d.error = Some(format!("Could not create the folder: {e}"));
+            return;
+        }
+        let req = NewProject {
+            name: d.name.clone(),
+            parent: d.parent.clone(),
+            create_folder: d.create_folder,
+            git: true,
+        };
+        let (name, parent) = (d.name.clone(), d.parent.clone());
+        let made = match create_project(&req, &self.engine_root) {
+            Ok(m) => m,
+            Err(e) => {
+                d.error = Some(e);
+                return;
+            }
+        };
+        self.dialog = None;
+        if let Err(e) = self.list.add(made.root) {
+            self.status = Some(e);
+            return;
+        }
+        self.list.default_parent = Some(parent);
+        self.show_new_entry();
+        self.changed();
+        // A save error from `changed` stays on the status line.
+        if self.status.is_none() {
+            self.status = Some(match made.git_warning {
+                Some(w) => format!("Created {name}. {w}"),
+                None => format!("Created {name}"),
+            });
+        }
+    }
+
     pub fn apply(&mut self, action: Action) {
         self.drop_hidden_selection();
         if !matches!(action, Action::Refresh | Action::Key(..)) {
             self.status = None;
         }
         match action {
+            Action::NewProject => {
+                let parent = default_parent(self.list.default_parent.as_deref());
+                self.dialog = Some(NewDialog::new(parent, &self.engine_root));
+            }
+            Action::Import => self.start_pick(PickKind::Import, None),
+            Action::Locate => {
+                if let Some(row) = self.selected_row().filter(|r| r.missing) {
+                    let old = row.entry.path.clone();
+                    let start = old.parent().map(Path::to_path_buf);
+                    self.start_pick(PickKind::Locate(old), start);
+                }
+            }
+            Action::BrowseParent => {
+                let start = self.dialog.as_ref().map(|d| d.parent.clone());
+                self.start_pick(PickKind::Browse, start);
+            }
+            Action::Create => self.create(),
+            Action::CancelDialog => self.dialog = None,
             Action::Select(path) => self.selected = Some(path),
             Action::Open => {
                 if self.selected_row().is_some_and(|r| r.missing) {
@@ -160,7 +345,17 @@ impl ManagerState {
     fn key(&mut self, key: egui::Key, mods: egui::Modifiers) {
         use egui::Key::*;
         let ctrl = mods.command;
+        if self.dialog.is_some() {
+            match key {
+                Escape => self.dialog = None,
+                Enter => self.create(),
+                _ => {}
+            }
+            return;
+        }
         match key {
+            N if ctrl => self.apply(Action::NewProject),
+            I if ctrl => self.apply(Action::Import),
             F if ctrl => self.focus_filter = true,
             Enter if !ctrl => self.apply(Action::Open),
             Delete if !self.typing => self.apply(Action::Remove),
@@ -398,6 +593,114 @@ mod tests {
         s.list.read_only = true;
         s.apply(Action::SetSort(Sort::Name));
         assert!(s.status.as_deref().unwrap().starts_with("Cannot save"));
+    }
+
+    /// A state with an empty list, a real engine root and an empty parent folder.
+    fn fresh(tag: &str) -> (ManagerState, PathBuf, PathBuf) {
+        let base = temp(tag);
+        let parent = base.join("games");
+        std::fs::create_dir_all(&parent).unwrap();
+        let file = base.join("projects.ron");
+        (
+            ManagerState::new(file.clone(), crate::cli::engine_root()),
+            parent,
+            file,
+        )
+    }
+
+    #[test]
+    fn create_disabled_while_invalid() {
+        let (mut s, parent, _) = fresh("invalid");
+        s.apply(Action::NewProject);
+        let d = s.dialog.as_mut().unwrap();
+        d.parent = parent.clone();
+        d.name = "1bad".into();
+        d.update_preview(&s.engine_root);
+        assert!(s.dialog.as_ref().unwrap().preview.is_err());
+        s.apply(Action::Create);
+        assert!(s.dialog.is_some());
+        assert!(s.list.entries.is_empty());
+        assert_eq!(parent.read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn create_adds_selects_and_remembers_parent() {
+        let (mut s, parent, file) = fresh("create");
+        s.apply(Action::NewProject);
+        let d = s.dialog.as_mut().unwrap();
+        d.parent = parent.clone();
+        d.name = "Hello".into();
+        key(&mut s, egui::Key::Enter);
+        assert!(s.dialog.is_none(), "{:?}", s.dialog.map(|d| d.error));
+        assert!(parent.join("Hello/melon.project.ron").exists());
+        assert_eq!(s.selected_row().unwrap().name, "Hello");
+        assert!(s.status.as_deref().unwrap().starts_with("Created Hello"));
+        let saved = ProjectList::load(&file).0;
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!(saved.default_parent, Some(parent));
+    }
+
+    #[test]
+    fn escape_closes_dialog_before_clearing_filter() {
+        let (mut s, _, _) = fresh("esc_dialog");
+        s.filter = "x".into();
+        s.apply(Action::NewProject);
+        key(&mut s, egui::Key::Escape);
+        assert!(s.dialog.is_none());
+        assert_eq!(s.filter, "x");
+    }
+
+    #[test]
+    fn import_rejects_folder_without_marker() {
+        let (mut s, parent, _) = fresh("import_bad");
+        s.import_folder(parent);
+        assert_eq!(
+            s.status.as_deref(),
+            Some("That folder has no melon.project.ron.")
+        );
+        assert!(s.list.entries.is_empty());
+    }
+
+    #[test]
+    fn import_adds_and_selects() {
+        let (mut s, parent, file) = fresh("import_ok");
+        let dir = parent.join("Alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        ProjectFile::new("Alpha", "alpha").save(&dir).unwrap();
+        s.import_folder(dir);
+        assert_eq!(s.selected_row().unwrap().name, "Alpha");
+        assert_eq!(ProjectList::load(&file).0.entries.len(), 1);
+        s.import_folder(parent.join("Alpha"));
+        assert_eq!(
+            s.status.as_deref(),
+            Some("That project is already in the list.")
+        );
+    }
+
+    #[test]
+    fn locate_updates_path() {
+        let (mut s, _) = state("locate", &["Alpha"]);
+        let old = path_of(&s, "Alpha");
+        let moved = old.with_file_name("Moved");
+        std::fs::rename(&old, &moved).unwrap();
+        s.apply(Action::Refresh);
+        assert!(s.rows[0].missing);
+        s.locate_folder(&old, moved.clone());
+        assert!(!s.rows[0].missing);
+        assert_eq!(s.list.entries.len(), 1);
+        assert_eq!(s.selected, Some(s.list.entries[0].path.clone()));
+        assert_eq!(s.list.entries[0].path, std::path::absolute(&moved).unwrap());
+        // A folder without the marker is refused and the entry stays.
+        let empty = old.with_file_name("Empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        s.locate_folder(&moved, empty);
+        assert_eq!(s.list.entries[0].path, std::path::absolute(&moved).unwrap());
+        assert!(
+            s.status
+                .as_deref()
+                .unwrap()
+                .starts_with("That folder has no")
+        );
     }
 
     #[test]

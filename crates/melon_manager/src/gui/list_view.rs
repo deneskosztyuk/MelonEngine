@@ -3,11 +3,19 @@
 use egui::{Align, Align2, Button, CornerRadius, Layout, RichText, Sense, Stroke, TextStyle, Ui};
 use melon_editor::theme::{colors, sizes};
 
+use super::new_dialog;
 use super::state::{Action, ManagerState, middle_truncate, relative_time};
 use crate::store::{EngineState, Row, Sort};
 
 /// Share of a row's width the name and path column may use.
 const LEFT_SHARE: f32 = 0.6;
+
+/// Width of the empty state's two buttons, to centre them.
+const EMPTY_BUTTONS_WIDTH: f32 = 190.0;
+
+const NEW_TIP: &str = "Create a new project (Ctrl+N)";
+const IMPORT_TIP: &str = "Add a project folder you already have (Ctrl+I)";
+const LOCATE_TIP: &str = "Pick the folder where this project is now";
 
 pub fn show(ui: &mut Ui, state: &mut ManagerState) {
     let keys: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
@@ -54,6 +62,12 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState) {
             list(ui, state, &mut actions);
         });
 
+    new_dialog::show(ui, state, &mut actions);
+    if state.poll_pick() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
     for action in actions {
         state.apply(action);
     }
@@ -65,6 +79,17 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState) {
 fn toolbar(ui: &mut Ui, state: &ManagerState, actions: &mut Vec<Action>) {
     let selected = state.selected.is_some();
     ui.horizontal(|ui| {
+        if ui
+            .add(Button::new("New Project").fill(colors::ACCENT))
+            .on_hover_text(NEW_TIP)
+            .clicked()
+        {
+            actions.push(Action::NewProject);
+        }
+        if ui.button("Import").on_hover_text(IMPORT_TIP).clicked() {
+            actions.push(Action::Import);
+        }
+        ui.separator();
         let mut button = |ui: &mut Ui, label: &str, tip: &str, action: Action| {
             let r = ui.add_enabled(selected, Button::new(label));
             if r.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
@@ -121,7 +146,7 @@ fn strip(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
 fn list(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
     let order = state.visible();
     if order.is_empty() {
-        empty_state(ui, state);
+        empty_state(ui, state, actions);
         return;
     }
     let now = std::time::SystemTime::now()
@@ -140,7 +165,7 @@ fn list(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
     state.reveal_selected = false;
 }
 
-fn empty_state(ui: &mut Ui, state: &mut ManagerState) {
+fn empty_state(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
     ui.vertical_centered(|ui| {
         ui.add_space(ui.available_height() / 3.0);
         if state.rows.is_empty() {
@@ -149,6 +174,21 @@ fn empty_state(ui: &mut Ui, state: &mut ManagerState) {
                 RichText::new("Create a new game, or add one you already have.")
                     .color(colors::TEXT_MUTED),
             );
+            ui.add_space(sizes::SPACING);
+            ui.horizontal(|ui| {
+                // Centre the two buttons: the row is as wide as its content.
+                ui.add_space((ui.available_width() - EMPTY_BUTTONS_WIDTH).max(0.0) / 2.0);
+                if ui
+                    .add(Button::new("New Project").fill(colors::ACCENT))
+                    .on_hover_text(NEW_TIP)
+                    .clicked()
+                {
+                    actions.push(Action::NewProject);
+                }
+                if ui.button("Import").on_hover_text(IMPORT_TIP).clicked() {
+                    actions.push(Action::Import);
+                }
+            });
         } else {
             ui.label(format!("No projects match \"{}\".", state.filter));
             if ui.button("Clear filter").clicked() {
@@ -227,30 +267,39 @@ fn row(
         actions.push(Action::ToggleFavourite);
     }
 
-    // Remove button of a missing row, at the right edge.
+    // Locate and Remove of a missing row, at the right edge.
     let mut right = rect.right() - sizes::SPACING;
     if r.missing {
-        let label = "Remove";
-        let text_width = ui
-            .painter()
-            .layout_no_wrap(label.into(), body.clone(), ink)
-            .size()
-            .x;
-        let width = text_width + 2.0 * ui.spacing().button_padding.x;
-        let button = egui::Rect::from_center_size(
-            egui::pos2(right - width / 2.0, rect.center().y),
-            egui::vec2(width, sizes::INPUT_HEIGHT),
-        );
-        let clicked = ui
-            .new_child(egui::UiBuilder::new().max_rect(button))
-            .add(Button::new(label))
-            .on_hover_text("Remove from the list (Del). Files are not deleted.")
-            .clicked();
-        if clicked {
-            actions.push(Action::Select(path.clone()));
-            actions.push(Action::Remove);
+        let buttons = [
+            (
+                "Remove",
+                "Remove from the list (Del). Files are not deleted.",
+                Action::Remove,
+            ),
+            ("Locate", LOCATE_TIP, Action::Locate),
+        ];
+        for (label, tip, action) in buttons {
+            let text_width = ui
+                .painter()
+                .layout_no_wrap(label.into(), body.clone(), ink)
+                .size()
+                .x;
+            let width = text_width + 2.0 * ui.spacing().button_padding.x;
+            let button = egui::Rect::from_center_size(
+                egui::pos2(right - width / 2.0, rect.center().y),
+                egui::vec2(width, sizes::INPUT_HEIGHT),
+            );
+            let clicked = ui
+                .new_child(egui::UiBuilder::new().max_rect(button))
+                .add(Button::new(label))
+                .on_hover_text(tip)
+                .clicked();
+            if clicked {
+                actions.push(Action::Select(path.clone()));
+                actions.push(action);
+            }
+            right = button.left() - sizes::SPACING;
         }
-        right = button.left() - sizes::SPACING;
     }
 
     // Left column: name + version, then the path.
@@ -356,11 +405,13 @@ fn row(
             } else {
                 "Add to favourites"
             };
-            for (label, action) in [
-                ("Open Folder", Action::OpenFolder),
-                (fav, Action::ToggleFavourite),
-                ("Remove from list", Action::Remove),
-            ] {
+            let mut items = vec![("Open Folder", Action::OpenFolder)];
+            if r.missing {
+                items.push(("Locate", Action::Locate));
+            }
+            items.push((fav, Action::ToggleFavourite));
+            items.push(("Remove from list", Action::Remove));
+            for (label, action) in items {
                 if ui.button(label).clicked() {
                     actions.push(Action::Select(path.clone()));
                     actions.push(action);

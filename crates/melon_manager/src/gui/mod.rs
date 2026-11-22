@@ -1,6 +1,7 @@
 //! The "MelonEngine Projects" window: winit + wgpu surface + the editor's egui host.
 
 mod list_view;
+mod new_dialog;
 mod state;
 
 use std::sync::Arc;
