@@ -813,6 +813,8 @@ impl ApplicationHandler for App {
         editor_ui.set_quality_broken(self.quality_broken);
         editor_ui.set_audio_broken(self.audio_broken);
         editor_ui.set_physics_broken(self.physics_broken);
+        // Replaces the default scene when the project has a scene to open.
+        editor_ui.open_startup_scene(&mut self.core.world);
 
         let size = renderer.size();
         let aspect = size.width as f32 / size.height.max(1) as f32;

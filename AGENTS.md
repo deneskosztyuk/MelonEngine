@@ -264,7 +264,11 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   Player builds have none of it.
 - **Edit mode.** The engine starts in `SimulationState::Editing`: no fixed
   steps, no game systems. Play / Pause / Stop live in `melon_editor::play`
-  (F5 / F6 / Shift+F5). Game systems in `Update` need
+  (F5 / F6 / Shift+F5).
+  At start the editor opens the project's last scene (`.melon/last_scene.txt`,
+  project-relative path, rewritten whenever the open scene changes), else
+  `PlayerSettings::startup_scene`, else the default scene (Ctrl+S is Save As).
+  Game systems in `Update` need
   `.run_if(Playing)`. `melon_test_editor --play` starts playing. The editor camera owns
   `Camera`; there is no fly-camera system.
 - **Interpolation.** Add `PreviousTransform` to entities moved in

@@ -342,6 +342,44 @@ impl Editor {
     /// The host calls this after a successful save or load.
     pub fn set_current_scene(&mut self, path: std::path::PathBuf) {
         self.current_scene = Some(path);
+        self.remember_current_scene();
+    }
+
+    /// Write `.melon/last_scene.txt` so the next start reopens this scene.
+    fn remember_current_scene(&self) {
+        let Some(current) = &self.current_scene else {
+            return;
+        };
+        let Some(rel) = melon_core::assets::project_relative(&self.project_root, current) else {
+            return;
+        };
+        let file = self.project_root.join(LAST_SCENE_FILE);
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&file, rel));
+        if let Err(error) = written {
+            tracing::warn!(?error, "could not remember the last scene");
+        }
+    }
+
+    /// Open the project's start scene (see [`startup_scene`]) like File >
+    /// Open. `false` = nothing opened (none chosen, or it failed to load);
+    /// the caller keeps its default scene.
+    pub fn open_startup_scene(&mut self, world: &mut World) -> bool {
+        let root = self.project_root.clone();
+        for path in [last_scene(&root), player_scene(&root)]
+            .into_iter()
+            .flatten()
+        {
+            self.pending_operation = Some(PendingOperation::Load(path.clone()));
+            self.run_pending_operation(world);
+            if self.current_scene.as_deref() == Some(path.as_path()) {
+                return true;
+            }
+            tracing::error!("could not open {}; using the default scene", path.display());
+        }
+        false
     }
 
     /// Mark the selected entity for deletion and clear the selection.
@@ -1493,6 +1531,7 @@ impl Editor {
             } else {
                 new.join(rest)
             });
+            self.remember_current_scene();
         }
     }
 
@@ -3048,6 +3087,39 @@ impl EditorOverlay {
         self.renderer
             .render(pass, &self.paint_jobs, &self.screen_descriptor);
     }
+}
+
+/// Where the last opened scene is remembered, under the project root.
+const LAST_SCENE_FILE: &str = ".melon/last_scene.txt";
+
+/// The scene named by `.melon/last_scene.txt`, if it is a `.ron` file under `assets/`.
+fn last_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(root.join(LAST_SCENE_FILE)).ok()?;
+    let rel = std::path::Path::new(text.trim());
+    let inside = rel.starts_with("assets")
+        && rel.extension().is_some_and(|e| e == "ron")
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    let path = root.join(rel);
+    (inside && path.is_file()).then_some(path)
+}
+
+/// `PlayerSettings::startup_scene`, if its file exists.
+fn player_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let player = root.join("config/player.ron");
+    if !player.is_file() {
+        return None;
+    }
+    let (settings, _) = melon_core::PlayerSettings::load(&player);
+    let path = root.join(&settings.startup_scene);
+    (!settings.startup_scene.is_empty() && path.is_file()).then_some(path)
+}
+
+/// The scene the editor opens at start: the last opened one, else the
+/// player's startup scene, else `None` (the default scene).
+pub fn startup_scene(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    last_scene(root).or_else(|| player_scene(root))
 }
 
 fn sim_state(world: &World) -> SimulationState {
@@ -5108,6 +5180,109 @@ Connections:  {
         let mut editor = Editor::new();
         editor.set_project_root(&root);
         (editor, world, root)
+    }
+
+    fn scene_project(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("melon_start_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::create_dir_all(root.join(".melon")).unwrap();
+        root
+    }
+
+    fn set_last(root: &std::path::Path, text: &str) {
+        std::fs::write(root.join(".melon/last_scene.txt"), text).unwrap();
+    }
+
+    fn set_startup(root: &std::path::Path, rel: &str) {
+        let settings = melon_core::PlayerSettings {
+            startup_scene: rel.into(),
+            ..Default::default()
+        };
+        std::fs::write(
+            root.join("config/player.ron"),
+            ron::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn startup_scene_prefers_the_last_scene() {
+        let root = scene_project("last_wins");
+        std::fs::write(root.join("assets/scenes/a.ron"), "").unwrap();
+        std::fs::write(root.join("assets/scenes/b.ron"), "").unwrap();
+        set_startup(&root, "assets/scenes/a.ron");
+        set_last(&root, "assets/scenes/b.ron");
+        assert_eq!(startup_scene(&root), Some(root.join("assets/scenes/b.ron")));
+    }
+
+    #[test]
+    fn startup_scene_falls_back_without_or_with_stale_last_scene() {
+        let root = scene_project("fallback");
+        std::fs::write(root.join("assets/scenes/a.ron"), "").unwrap();
+        set_startup(&root, "assets/scenes/a.ron");
+        std::fs::remove_file(root.join(".melon/last_scene.txt")).ok();
+        assert_eq!(startup_scene(&root), Some(root.join("assets/scenes/a.ron")));
+        set_last(&root, "assets/scenes/deleted.ron");
+        assert_eq!(startup_scene(&root), Some(root.join("assets/scenes/a.ron")));
+    }
+
+    #[test]
+    fn startup_scene_none_when_nothing_exists() {
+        let root = scene_project("none");
+        assert_eq!(startup_scene(&root), None);
+        set_startup(&root, "assets/scenes/missing.ron");
+        assert_eq!(startup_scene(&root), None);
+    }
+
+    #[test]
+    fn startup_scene_ignores_last_scene_outside_assets() {
+        let root = scene_project("outside");
+        std::fs::write(root.join("config/other.ron"), "").unwrap();
+        std::fs::write(root.join("assets/scenes/a.ron"), "").unwrap();
+        set_startup(&root, "assets/scenes/a.ron");
+        for bad in ["config/other.ron", "assets/../config/other.ron"] {
+            set_last(&root, bad);
+            assert_eq!(
+                startup_scene(&root),
+                Some(root.join("assets/scenes/a.ron")),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn changing_the_scene_writes_last_scene_txt() {
+        let (mut editor, _world, root) = browser_project("last_txt");
+        editor.set_current_scene(root.join("assets/scenes/x.ron"));
+        let text = std::fs::read_to_string(root.join(".melon/last_scene.txt")).unwrap();
+        assert_eq!(text, "assets/scenes/x.ron");
+    }
+
+    #[test]
+    fn open_startup_scene_opens_it_and_saves_in_place() {
+        let (mut editor, mut world, root) = browser_project("open_start");
+        std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let scene = root.join("assets/scenes/s.ron");
+        scene::save_scene(&mut world, &scene).unwrap();
+        set_startup(&root, "assets/scenes/s.ron");
+        assert!(!editor.open_scene_can_save());
+        assert!(editor.open_startup_scene(&mut world));
+        assert!(editor.open_scene_can_save());
+        assert_eq!(editor.current_scene, Some(scene));
+    }
+
+    #[test]
+    fn open_startup_scene_with_broken_file_opens_nothing() {
+        let (mut editor, mut world, root) = browser_project("open_broken");
+        std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("assets/scenes/s.ron"), "not ron").unwrap();
+        set_startup(&root, "assets/scenes/s.ron");
+        assert!(!editor.open_startup_scene(&mut world));
+        assert!(!editor.open_scene_can_save());
     }
 
     fn editor_key(editor: &mut Editor, world: &mut World, key: egui::Key) {
