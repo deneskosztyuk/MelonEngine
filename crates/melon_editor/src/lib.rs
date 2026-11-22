@@ -5,7 +5,9 @@ use bevy_ecs::reflect::{AppTypeRegistry, ReflectComponent};
 use bevy_ecs::world::World;
 use egui::ViewportId;
 use egui_wgpu::ScreenDescriptor;
-use melon_core::bevy_reflect::{TypePath, TypeRegistry, std_traits::ReflectDefault};
+use melon_core::bevy_reflect::{
+    PartialReflect, TypePath, TypeRegistry, std_traits::ReflectDefault,
+};
 use melon_core::glam;
 use melon_core::hierarchy::{
     depth_first, set_parent_keep_world, set_world_transform, world_matrix,
@@ -2285,113 +2287,127 @@ impl Editor {
             .map(|(h, server)| server.path(*h).to_string());
         let mut new_model: Option<String> = None;
         let mut ping: Option<std::path::PathBuf> = None;
-        let Ok(mut entity_mut) = world.get_entity_mut(entity) else {
+        if world.get_entity(entity).is_err() {
             self.clear_selection();
             return;
+        }
+        let filter = self.inspector_header(world, ui, entity);
+        let filter = filter.as_str();
+        // Fold state is per entity.
+        let fold_key = match world.get::<history::EditorId>(entity) {
+            Some(id) => egui::Id::new(id),
+            None => egui::Id::new(entity),
         };
 
-        if let Some(name) = entity_mut.get::<Name>() {
-            ui.label(egui::RichText::new(&name.0).strong().size(15.0));
-            ui.add_space(2.0);
-        }
-
-        let mut card_fills = theme::colors::INSPECTOR_CARDS;
         let mut transform_edited = false;
-        if let Some(mut transform) = entity_mut.get_mut::<Transform>() {
-            // Edit a copy and write back only on change, so change detection
-            // does not fire every frame just because the inspector is open.
-            let mut t = *transform;
-            inspector_card(ui, &mut card_fills, "Transform", |ui| {
-                if let Some(current) = &current_model {
-                    ui.label("Mesh");
-                    // The model's file, for "show" (none for `builtin:` or a missing file).
-                    let file = self
-                        .project_root
-                        .join(melon_core::assets::split_mesh_fragment(current).0);
-                    let file = (!current.starts_with(melon_core::assets::BUILTIN_PREFIX)
-                        && file.is_file())
-                    .then_some(file);
-                    let outside = file.as_ref().is_some_and(|f| !self.content.inside_root(f));
-                    ui.horizontal(|ui| {
-                        let show = ui
-                            .add_enabled(file.is_some() && !outside, egui::Button::new("Show"))
-                            .on_hover_text("Show the model in the Content Browser")
-                            .on_disabled_hover_text(if outside {
-                                "The file is outside assets/, which the Content Browser shows"
-                            } else {
-                                "No file to show"
-                            });
-                        if show.clicked() {
-                            ping = file.clone();
+        let mut components_changed = false;
+        // The registry is an Arc cloned out of the world, so the world can
+        // change meanwhile.
+        if let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() {
+            let registry = registry.read();
+            let mut rows = 0;
+            if let Some(current) = &current_model {
+                let mut cx = property::Cx::new(&registry, filter, "Mesh", fold_key);
+                property::section(
+                    ui,
+                    &mut cx,
+                    egui::Id::new("inspector_mesh_section"),
+                    "Mesh",
+                    0,
+                    None,
+                    |ui, cx| {
+                        if !property::matches_filter(cx.filter, "Mesh", "Mesh") {
+                            return false;
                         }
-                        let combo = egui::ComboBox::from_id_salt("inspector_mesh")
-                            .selected_text(model_label(current))
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                // Listed only while the dropdown is open.
-                                for path in content::model_list(&self.project_root) {
-                                    if ui
-                                        .selectable_label(*current == path, model_label(&path))
-                                        .on_hover_text(&path)
-                                        .clicked()
-                                    {
-                                        new_model = Some(path);
+                        cx.rows += 1;
+                        if cx.dry {
+                            return false;
+                        }
+                        // The model's file, for "show" (none for `builtin:` or a missing file).
+                        let file = self
+                            .project_root
+                            .join(melon_core::assets::split_mesh_fragment(current).0);
+                        let file = (!current.starts_with(melon_core::assets::BUILTIN_PREFIX)
+                            && file.is_file())
+                        .then_some(file);
+                        let outside = file.as_ref().is_some_and(|f| !self.content.inside_root(f));
+                        ui.horizontal(|ui| {
+                            let show = ui
+                                .add_enabled(file.is_some() && !outside, egui::Button::new("Show"))
+                                .on_hover_text("Show the model in the Content Browser")
+                                .on_disabled_hover_text(if outside {
+                                    "The file is outside assets/, which the Content Browser shows"
+                                } else {
+                                    "No file to show"
+                                });
+                            if show.clicked() {
+                                ping = file.clone();
+                            }
+                            let combo = egui::ComboBox::from_id_salt("inspector_mesh")
+                                .selected_text(model_label(current))
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    // Listed only while the dropdown is open.
+                                    for path in content::model_list(&self.project_root) {
+                                        if ui
+                                            .selectable_label(*current == path, model_label(&path))
+                                            .on_hover_text(&path)
+                                            .clicked()
+                                        {
+                                            new_model = Some(path);
+                                        }
                                     }
-                                }
-                            });
-                        // A model dragged from the Content Browser replaces it.
-                        let drop = ui.interact(
-                            combo.response.rect,
-                            egui::Id::new("inspector_mesh_drop"),
-                            egui::Sense::hover(),
-                        );
-                        if let Some(drag) = drop.dnd_release_payload::<content::AssetDrag>()
-                            && let Some(model) = &drag.model
-                            && content::is_model_path(model)
-                        {
-                            new_model = Some(model.clone());
-                        }
-                    });
-                    ui.end_row();
-                }
+                                });
+                            // A model dragged from the Content Browser replaces it.
+                            let drop = ui.interact(
+                                combo.response.rect,
+                                egui::Id::new("inspector_mesh_drop"),
+                                egui::Sense::hover(),
+                            );
+                            if let Some(drag) = drop.dnd_release_payload::<content::AssetDrag>()
+                                && let Some(model) = &drag.model
+                                && content::is_model_path(model)
+                            {
+                                new_model = Some(model.clone());
+                            }
+                        });
+                        false
+                    },
+                );
+                rows += cx.rows;
+            }
 
-                ui.label("Position");
-                transform_edited |=
-                    vec3_field(ui, &mut t.translation, glam::Vec3::ZERO, 0.05, None);
-                ui.end_row();
-
-                ui.label("Rotation");
-                let (x, y, z) = t.rotation.to_euler(glam::EulerRot::XYZ);
-                let mut degrees = glam::Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
-                if vec3_field(ui, &mut degrees, glam::Vec3::ZERO, 0.5, None) {
-                    t.rotation = glam::Quat::from_euler(
-                        glam::EulerRot::XYZ,
-                        degrees.x.to_radians(),
-                        degrees.y.to_radians(),
-                        degrees.z.to_radians(),
-                    );
+            if let Some(mut t) = world.get::<Transform>(entity).copied() {
+                let id = egui::Id::new(("inspector_component", Transform::type_path()));
+                let linked_id = fold_key.with("scale_linked");
+                let mut linked = ui.data(|d| d.get_temp::<bool>(linked_id)).unwrap_or(false);
+                let default = Transform::default();
+                let mut cx = property::Cx::new(&registry, filter, "Transform", fold_key);
+                let (changed, _) = component_bar(
+                    ui,
+                    &mut cx,
+                    id,
+                    "Transform",
+                    Some(&default),
+                    &mut t,
+                    false,
+                    |ui, cx, value| {
+                        let Some(t) = value.try_downcast_mut::<Transform>() else {
+                            return false;
+                        };
+                        transform_ui(ui, cx, id, t, &default, &mut linked)
+                    },
+                );
+                ui.data_mut(|d| d.insert_temp(linked_id, linked));
+                rows += cx.rows;
+                if changed && let Some(mut transform) = world.get_mut::<Transform>(entity) {
+                    *transform = t;
                     transform_edited = true;
                 }
-                ui.end_row();
-
-                ui.label("Scale");
-                // Zero scale is rejected by scene validation (and Play).
-                transform_edited |=
-                    vec3_field(ui, &mut t.scale, glam::Vec3::ONE, 0.01, Some(0.001));
-                ui.end_row();
-            });
-            if transform_edited {
-                *transform = t;
             }
-        }
 
-        // Every other registered component, by display name. The registry is
-        // an Arc cloned out of the world, so the world can change meanwhile.
-        let mut components_changed = false;
-        if let Some(registry) = world.get_resource::<AppTypeRegistry>().cloned() {
-            let infos = melon_core::registered_components(world);
-            let registry = registry.read();
-            for info in infos {
+            // Every other registered component, by display name.
+            for info in melon_core::registered_components(world) {
                 if info.type_path == Transform::type_path() {
                     continue;
                 }
@@ -2415,18 +2431,38 @@ impl Editor {
                     .get_with_type_path(info.type_path)
                     .and_then(|r| r.data::<melon_core::bevy_reflect::std_traits::ReflectDefault>())
                     .map(|d| d.default());
-                let (changed, remove) =
-                    component_card(ui, &mut card_fills, &info.display_name, id, |ui| {
-                        let mut cx = property::Cx::new(&registry, "", &info.display_name, id);
-                        let default = default.as_ref().map(|d| d.as_partial_reflect());
-                        inspect::reflect_ui_with(ui, &mut cx, id, copy.as_mut(), default, &widgets)
-                    });
+                let default = default.as_ref().map(|d| d.as_partial_reflect());
+                let mut cx = property::Cx::new(
+                    &registry,
+                    filter,
+                    &info.display_name.replace(' ', ""),
+                    fold_key,
+                );
+                let (changed, remove) = component_bar(
+                    ui,
+                    &mut cx,
+                    id,
+                    &info.display_name,
+                    default,
+                    copy.as_mut(),
+                    true,
+                    |ui, cx, value| inspect::reflect_ui_with(ui, cx, id, value, default, &widgets),
+                );
+                rows += cx.rows;
                 if remove {
                     reflect.remove(&mut world.entity_mut(entity));
                 } else if changed {
                     reflect.apply(world.entity_mut(entity), copy.as_ref());
                 }
                 components_changed |= changed || remove;
+            }
+            if !filter.is_empty() && rows == 0 {
+                let label = ui.weak("No matching properties");
+                ui.interact(
+                    label.rect,
+                    egui::Id::new("inspector_no_match"),
+                    egui::Sense::hover(),
+                );
             }
             if self
                 .add_component_ui(ui, world, entity, &registry)
@@ -2487,6 +2523,52 @@ impl Editor {
         {
             self.focus_content_tab = true;
         }
+    }
+
+    /// The selected entity's editable name (Enter or focus loss renames it;
+    /// Esc cancels) and the Filter Properties field. Returns the filter text.
+    /// The name being typed belongs to the entity it started on: a selection
+    /// change drops it.
+    fn inspector_header(&mut self, world: &mut World, ui: &mut egui::Ui, entity: Entity) -> String {
+        let name_id = egui::Id::new("inspector_name");
+        let buffer_id = egui::Id::new("inspector_name_buffer");
+        let name = history::name_of(world, entity);
+        let stored = ui.data(|d| d.get_temp::<(Entity, String)>(buffer_id));
+        let editing = ui.memory(|m| m.has_focus(name_id));
+        if stored.as_ref().is_some_and(|(owner, _)| *owner != entity) {
+            ui.memory_mut(|m| m.surrender_focus(name_id));
+        }
+        let mut text = match stored {
+            Some((owner, text)) if editing && owner == entity => text,
+            _ => name,
+        };
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id(name_id)
+                .desired_width(f32::INFINITY),
+        );
+        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if response.lost_focus()
+            && !cancelled
+            && let Err(message) = self.history.rename(world, entity, &text, self.selected)
+        {
+            self.set_status_warning(message);
+        }
+        ui.data_mut(|d| d.insert_temp(buffer_id, (entity, text)));
+
+        let filter_id = egui::Id::new("inspector_filter");
+        let mut text = ui
+            .data(|d| d.get_temp::<String>(filter_id.with("text")))
+            .unwrap_or_default();
+        ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id(filter_id)
+                .hint_text("Filter Properties")
+                .desired_width(f32::INFINITY),
+        );
+        ui.data_mut(|d| d.insert_temp(filter_id.with("text"), text.clone()));
+        ui.add_space(theme::sizes::SPACING);
+        text
     }
 
     /// "Add Component" button and its searchable popup; inserts the chosen
@@ -3141,38 +3223,150 @@ fn card_frame(fill: egui::Color32) -> egui::Frame {
         .inner_margin(theme::sizes::SPACING)
 }
 
-/// A registered component's card: header with its name and a remove "×"
-/// (fixed ids `id.with("header")`, `id.with("remove")`), then `body`.
-/// Returns (what `body` returned, remove clicked).
-fn component_card(
+/// A component's category bar (`property::category_bar`, fixed ids as there;
+/// menu items `id.with("menu_reset" | "menu_copy" | "menu_paste" |
+/// "menu_remove")`) around `body`, which edits `value`. The menu acts on
+/// `value`: Reset to `default`, Copy / Paste the whole value, Remove (when
+/// `removable`). Returns (changed, remove).
+#[allow(clippy::too_many_arguments)]
+fn component_bar(
     ui: &mut egui::Ui,
-    fills: &mut [egui::Color32; 2],
-    title: &str,
+    cx: &mut property::Cx,
     id: egui::Id,
-    body: impl FnOnce(&mut egui::Ui) -> bool,
+    title: &str,
+    default: Option<&dyn PartialReflect>,
+    value: &mut dyn PartialReflect,
+    removable: bool,
+    mut body: impl FnMut(&mut egui::Ui, &mut property::Cx, &mut dyn PartialReflect) -> bool,
 ) -> (bool, bool) {
-    let mut changed = false;
-    let mut remove = false;
-    card_frame(fills[0]).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            id.with("open"),
-            true,
-        )
-        .show_header(ui, |ui| {
-            let label = ui.label(title);
-            ui.interact(label.rect, id.with("header"), egui::Sense::hover());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                remove = content_view::id_label(ui, id.with("remove"), "\u{d7}", false)
-                    .on_hover_text("Remove component")
-                    .clicked();
-            });
-        })
-        .body_unindented(|ui| changed = body(ui));
+    #[derive(Clone, Copy)]
+    enum Action {
+        Reset,
+        Copy,
+        Paste,
+        Remove,
+    }
+    let ctx = ui.ctx().clone();
+    let changes = default.map_or(0, |d| property::count_changes(&*value, d));
+    let can_paste = value
+        .get_represented_type_info()
+        .is_some_and(|i| property::can_paste(&ctx, i.type_path()));
+    let mut action = None;
+    let menu = |ui: &mut egui::Ui| {
+        let items = [
+            (
+                "menu_reset",
+                "Reset to default",
+                default.is_some(),
+                Action::Reset,
+            ),
+            ("menu_copy", "Copy values", true, Action::Copy),
+            ("menu_paste", "Paste values", can_paste, Action::Paste),
+            ("menu_remove", "Remove", true, Action::Remove),
+        ];
+        for (name, text, enabled, item) in items {
+            if matches!(item, Action::Remove) && !removable {
+                continue;
+            }
+            let clicked = ui
+                .add_enabled_ui(enabled, |ui| {
+                    content_view::id_label(ui, id.with(name), text, false)
+                })
+                .inner
+                .clicked();
+            if clicked {
+                action = Some(item);
+                ui.close();
+            }
+        }
+    };
+    let mut changed = property::category_bar(ui, cx, id, title, changes, menu, |ui, cx| {
+        body(ui, cx, &mut *value)
     });
-    fills.swap(0, 1);
+    let mut remove = false;
+    match action {
+        Some(Action::Reset) => {
+            changed |= default.is_some_and(|d| value.try_apply(d).is_ok());
+        }
+        Some(Action::Copy) => property::copy_value(&ctx, &*value, cx.registry),
+        Some(Action::Paste) => changed |= property::paste_value(&ctx, value, cx.registry),
+        Some(Action::Remove) => remove = true,
+        None => {}
+    }
     (changed, remove)
+}
+
+/// Position, Rotation and Scale rows (`id.with("translation" | "rotation" |
+/// "scale")`, each a vector editor as in `inspect::vector_ui`). `linked` is
+/// the Scale chain.
+fn transform_ui(
+    ui: &mut egui::Ui,
+    cx: &mut property::Cx,
+    id: egui::Id,
+    t: &mut Transform,
+    default: &Transform,
+    linked: &mut bool,
+) -> bool {
+    use melon_core::bevy_reflect::prelude::Struct;
+    const POSITION: melon_core::EditHint = melon_core::EditHint {
+        min: f32::MIN,
+        max: f32::MAX,
+        speed: 0.05,
+        suffix: "m",
+        decimals: 3,
+    };
+    // Zero scale is rejected by scene validation (and Play).
+    const SCALE: melon_core::EditHint = melon_core::EditHint {
+        min: 0.001,
+        max: f32::MAX,
+        speed: 0.01,
+        suffix: "",
+        decimals: 3,
+    };
+    let mut changed = false;
+    for (field, label) in [
+        ("translation", "Position"),
+        ("rotation", "Rotation"),
+        ("scale", "Scale"),
+    ] {
+        let (Some(value), Some(default)) = (t.field_mut(field), default.field(field)) else {
+            continue;
+        };
+        let row = id.with(field);
+        let path_len = cx.path.len();
+        cx.path.push('.');
+        cx.path.push_str(field);
+        changed |= property::property_row(
+            ui,
+            cx,
+            row,
+            label,
+            None,
+            value,
+            Some(default),
+            |ui, value| {
+                if let Some(q) = value.try_downcast_mut::<glam::Quat>() {
+                    return inspect::rotation_ui(ui, row, q);
+                }
+                let Some(v) = value.try_downcast_mut::<glam::Vec3>() else {
+                    return false;
+                };
+                let (hint, link) = if field == "scale" {
+                    (SCALE, Some(&mut *linked))
+                } else {
+                    (POSITION, None)
+                };
+                let mut a = v.to_array();
+                let edited = inspect::vector_ui(ui, row, &mut a, Some(&hint), link);
+                if edited {
+                    *v = glam::Vec3::from_array(a);
+                }
+                edited
+            },
+        );
+        cx.path.truncate(path_len);
+    }
+    changed
 }
 
 fn inspector_card(
@@ -3292,65 +3486,6 @@ fn inspector_value(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) {
         ui.set_min_width(ui.available_width());
         ui.add(egui::Label::new(text).wrap());
     });
-}
-
-/// One inspector row of three colour-coded X / Y / Z drag fields sharing the
-/// row's width. Every field is always drawn (no short-circuit). Returns true
-/// if any value changed.
-fn vec3_field(
-    ui: &mut egui::Ui,
-    value: &mut glam::Vec3,
-    default: glam::Vec3,
-    speed: f64,
-    min: Option<f32>,
-) -> bool {
-    let mut changed = false;
-    let axes = [
-        ("X", theme::colors::AXIS_X),
-        ("Y", theme::colors::AXIS_Y),
-        ("Z", theme::colors::AXIS_Z),
-    ];
-    ui.horizontal(|ui| {
-        ui.set_min_width(ui.available_width());
-        let spacing = ui.spacing().item_spacing.x;
-        let field_width = ((ui.available_width() - 3.0 * (12.0 + 2.0 * spacing)) / 3.0).max(48.0);
-        for (i, (label, color)) in axes.into_iter().enumerate() {
-            ui.label(egui::RichText::new(label).color(color).strong());
-            changed |=
-                resettable_drag_value(ui, &mut value[i], default[i], speed, min, field_width)
-                    .changed();
-        }
-    });
-    changed
-}
-
-fn resettable_drag_value(
-    ui: &mut egui::Ui,
-    value: &mut f32,
-    default: f32,
-    speed: f64,
-    min: Option<f32>,
-    width: f32,
-) -> egui::Response {
-    let mut drag = egui::DragValue::new(value).speed(speed).max_decimals(3);
-    if let Some(min) = min {
-        drag = drag.range(min..=f32::MAX);
-    }
-    let mut response = ui
-        .add_sized([width, theme::sizes::INPUT_HEIGHT], drag)
-        .on_hover_text("Double-click to reset");
-    if response.double_clicked() {
-        // The first click opens DragValue's text editor. Discard its buffer
-        // before it can commit the old text on losing focus.
-        ui.data_mut(|data| data.remove_temp::<String>(response.id));
-        response.surrender_focus();
-        let reset = min.map_or(default, |min| default.max(min));
-        if *value != reset {
-            *value = reset;
-            response.mark_changed();
-        }
-    }
-    response
 }
 
 /// Severity of a status-bar message (its colour).
@@ -3721,38 +3856,6 @@ mod tests {
     use super::*;
     use bevy_ecs::change_detection::DetectChanges;
     use melon_core::Spin;
-
-    #[test]
-    fn double_click_resets_drag_value_to_its_field_default() {
-        let ctx = egui::Context::default();
-        let mut value = 2.5;
-        let mut pos = egui::Pos2::ZERO;
-        let mut changed = false;
-        for frame in 0..7 {
-            let events = match frame {
-                0 | 6 => vec![],
-                1 => vec![egui::Event::PointerMoved(pos)],
-                _ => vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: frame % 2 == 0,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-            };
-            let input = egui::RawInput {
-                time: Some(f64::from(frame) * 0.05),
-                events,
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(input, |ui| {
-                let response = resettable_drag_value(ui, &mut value, 1.0, 0.01, Some(0.001), 80.0);
-                pos = response.rect.center();
-                changed = response.changed();
-            });
-            assert_eq!(value, if frame < 5 { 2.5 } else { 1.0 });
-            assert_eq!(changed, frame == 5);
-        }
-    }
 
     fn world_pos(world: &World, e: Entity) -> glam::Vec3 {
         world_matrix(world, e).transform_point3(glam::Vec3::ZERO)
@@ -6172,9 +6275,10 @@ Connections:  {
                 ..Default::default()
             };
             let (editor, world) = (&mut self.editor, &mut self.world);
-            let _ = self
-                .ctx
-                .run_ui(input, |ui| editor.build_inspector(world, ui));
+            let _ = self.ctx.run_ui(input, |ui| {
+                editor.build_inspector(world, ui);
+                editor.track_history(world, ui);
+            });
         }
 
         fn has(&self, id: egui::Id) -> bool {
@@ -6203,6 +6307,90 @@ Connections:  {
             ] {
                 self.frame(events);
             }
+        }
+
+        /// Open a category bar's menu and click one of its items (the popup
+        /// settles for a frame before it takes clicks).
+        fn menu(&mut self, bar: egui::Id, item: &str) {
+            self.open_menu(bar);
+            self.click(bar.with(item));
+        }
+
+        fn open_menu(&mut self, bar: egui::Id) {
+            self.click(bar.with("menu"));
+            self.frame(Vec::new());
+            self.frame(Vec::new());
+        }
+
+        fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+
+        fn key(key: egui::Key) -> egui::Event {
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+
+        fn center(&self, id: egui::Id) -> egui::Pos2 {
+            self.ctx
+                .read_response(id)
+                .unwrap_or_else(|| panic!("no widget with id {id:?}"))
+                .rect
+                .center()
+        }
+
+        /// Click `id`, then send `events` (text, keys) and settle.
+        fn type_into(&mut self, id: egui::Id, events: Vec<egui::Event>) {
+            let pos = self.center(id);
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![Self::pointer_button(pos, true)]);
+            self.frame(vec![Self::pointer_button(pos, false)]);
+            self.frame(Vec::new());
+            for event in events {
+                self.frame(vec![event]);
+            }
+            self.frame(Vec::new());
+        }
+
+        /// Press on `id`, drag right in 5 steps of 8 px (pressing Esc before
+        /// the release when `cancel`), release, then settle.
+        fn scrub(&mut self, id: egui::Id, cancel: bool) {
+            let start = self.center(id);
+            self.frame(vec![egui::Event::PointerMoved(start)]);
+            self.frame(vec![Self::pointer_button(start, true)]);
+            let mut pos = start;
+            for _ in 0..5 {
+                pos.x += 8.0;
+                self.frame(vec![egui::Event::PointerMoved(pos)]);
+            }
+            if cancel {
+                self.frame(vec![Self::key(egui::Key::Escape)]);
+            }
+            self.frame(vec![Self::pointer_button(pos, false)]);
+            for _ in 0..3 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn steps(&self) -> usize {
+            self.editor.history.labels().count()
+        }
+
+        fn select(&mut self, entity: Entity) {
+            self.entity = entity;
+            self.editor.set_selected(Some(entity));
+            self.frame(Vec::new());
+            self.frame(Vec::new());
         }
 
         fn open_add_component(&mut self) {
@@ -6253,20 +6441,249 @@ Connections:  {
 
     #[test]
     fn name_and_transform_have_no_remove() {
-        let h = entity_with(Spin);
-        assert!(!h.has(card_id::<Transform>().with("remove")));
+        let mut h = entity_with(Spin);
+        h.open_menu(card_id::<Transform>());
+        assert!(h.has(card_id::<Transform>().with("menu_copy")));
+        assert!(!h.has(card_id::<Transform>().with("menu_remove")));
         // `Name` is not reflected: it is the header, never a card.
-        let name = egui::Id::new(("inspector_component", std::any::type_name::<Name>()));
-        assert!(!h.has(name.with("remove")));
-        assert!(h.has(card_id::<Spin>().with("remove")));
+        let mut h = entity_with(Spin);
+        h.open_menu(card_id::<Spin>());
+        assert!(h.has(card_id::<Spin>().with("menu_remove")));
     }
 
     #[test]
     fn removing_spin_removes_the_component() {
         let mut h = entity_with(Spin);
-        h.click(card_id::<Spin>().with("remove"));
+        h.menu(card_id::<Spin>(), "menu_remove");
         assert!(h.world.get::<Spin>(h.entity).is_none());
         assert!(h.world.get::<Transform>(h.entity).is_some());
+    }
+
+    fn position_x() -> egui::Id {
+        card_id::<Transform>()
+            .with("translation")
+            .with(0usize)
+            .with("spin")
+    }
+
+    fn text(s: &str) -> egui::Event {
+        egui::Event::Text(s.to_string())
+    }
+
+    /// A click selects a number field's text: type over it with `s` and press Enter.
+    fn replace_with(s: &str) -> Vec<egui::Event> {
+        vec![text(s), InspectorHarness::key(egui::Key::Enter)]
+    }
+
+    fn set_filter(h: &InspectorHarness, filter: &str) {
+        let id = egui::Id::new("inspector_filter").with("text");
+        h.ctx.data_mut(|d| d.insert_temp(id, filter.to_string()));
+    }
+
+    fn mass_of(h: &InspectorHarness) -> f32 {
+        h.world.get::<melon_core::RigidBody>(h.entity).unwrap().mass
+    }
+
+    fn body(mass: f32) -> melon_core::RigidBody {
+        melon_core::RigidBody {
+            mass,
+            ..Default::default()
+        }
+    }
+
+    fn spawn_b(h: &mut InspectorHarness, bundle: impl bevy_ecs::bundle::Bundle) -> Entity {
+        h.world
+            .spawn((Name("B".to_string()), Transform::default(), bundle))
+            .id()
+    }
+
+    #[test]
+    fn rename_from_header_is_one_step() {
+        let mut h = entity_with(Spin);
+        let events = vec![text("X"), InspectorHarness::key(egui::Key::Enter)];
+        h.type_into(egui::Id::new("inspector_name"), events);
+        assert_eq!(history::name_of(&h.world, h.entity), "EX");
+        assert_eq!(h.steps(), 1);
+    }
+
+    #[test]
+    fn empty_rename_keeps_name_and_shows_message() {
+        let mut h = entity_with(Spin);
+        let events = vec![
+            InspectorHarness::key(egui::Key::Backspace),
+            InspectorHarness::key(egui::Key::Enter),
+        ];
+        h.type_into(egui::Id::new("inspector_name"), events);
+        assert_eq!(history::name_of(&h.world, h.entity), "E");
+        assert_eq!(h.steps(), 0);
+        assert_eq!(h.editor.status_kind(), Some(StatusKind::Warning));
+    }
+
+    #[test]
+    fn transform_rotation_matches_reflected_quat_numbers() {
+        // Euler order is YXZ, as the reflected Quat editor: a typed pitch of
+        // 100 degrees gives the YXZ rotation with that pitch.
+        let yxz = |pitch: f32| {
+            glam::Quat::from_euler(
+                glam::EulerRot::YXZ,
+                20f32.to_radians(),
+                pitch.to_radians(),
+                10f32.to_radians(),
+            )
+        };
+        let mut world = melon_core::Core::new().world;
+        let transform = Transform {
+            rotation: yxz(80.0),
+            ..Default::default()
+        };
+        let e = world.spawn((Name("E".to_string()), transform)).id();
+        let mut h = InspectorHarness::new(world, e);
+        let x = card_id::<Transform>()
+            .with("rotation")
+            .with(0usize)
+            .with("spin");
+        h.type_into(x, replace_with("100"));
+        let got = h.world.get::<Transform>(e).unwrap().rotation;
+        assert!(got.angle_between(yxz(100.0)) < 1e-3, "{got:?}");
+    }
+
+    fn scale_entity(scale: glam::Vec3) -> InspectorHarness {
+        let mut world = melon_core::Core::new().world;
+        let transform = Transform {
+            scale,
+            ..Default::default()
+        };
+        let e = world.spawn((Name("E".to_string()), transform)).id();
+        InspectorHarness::new(world, e)
+    }
+
+    #[test]
+    fn scale_chain_keeps_ratios() {
+        let mut h = scale_entity(glam::Vec3::new(1.0, 2.0, 4.0));
+        let scale = card_id::<Transform>().with("scale");
+        h.click(scale.with("chain"));
+        h.type_into(scale.with(0usize).with("spin"), replace_with("2"));
+        let s = h.world.get::<Transform>(h.entity).unwrap().scale;
+        assert_eq!(s, glam::Vec3::new(2.0, 4.0, 8.0));
+    }
+
+    #[test]
+    fn reset_component_menu_restores_default_one_step() {
+        let mut h = entity_with(body(5.0));
+        h.menu(card_id::<melon_core::RigidBody>(), "menu_reset");
+        assert_eq!(mass_of(&h), 0.0);
+        assert_eq!(h.steps(), 1);
+    }
+
+    #[test]
+    fn copy_paste_component_values() {
+        let mut h = entity_with(body(7.0));
+        let card = card_id::<melon_core::RigidBody>();
+        h.menu(card, "menu_copy");
+        let other = spawn_b(&mut h, body(0.0));
+        h.select(other);
+        h.menu(card, "menu_paste");
+        assert_eq!(mass_of(&h), 7.0);
+        assert_eq!(h.steps(), 1);
+    }
+
+    #[test]
+    fn paste_values_disabled_for_other_component() {
+        let mut h = entity_with((body(0.0), melon_core::Collider::default()));
+        h.menu(card_id::<melon_core::RigidBody>(), "menu_copy");
+        let collider = card_id::<melon_core::Collider>();
+        h.open_menu(collider);
+        assert!(
+            !h.ctx
+                .read_response(collider.with("menu_paste"))
+                .unwrap()
+                .enabled()
+        );
+        let rigid = card_id::<melon_core::RigidBody>();
+        h.open_menu(rigid);
+        assert!(
+            h.ctx
+                .read_response(rigid.with("menu_paste"))
+                .unwrap()
+                .enabled()
+        );
+    }
+
+    #[test]
+    fn fold_state_differs_per_entity() {
+        let mut h = entity_with(body(0.0));
+        let a = h.entity;
+        let b = spawn_b(&mut h, body(0.0));
+        let card = card_id::<melon_core::RigidBody>();
+        let mass = card.with("mass").with("spin");
+        assert!(h.has(mass));
+        h.click(card.with("header"));
+        h.frame(Vec::new());
+        assert!(!h.has(mass), "folded on A");
+        h.select(b);
+        assert!(h.has(mass), "B is still open");
+        h.select(a);
+        assert!(!h.has(mass), "A is still folded");
+    }
+
+    #[test]
+    fn filter_hides_non_matching_components() {
+        let mut h = entity_with((body(0.0), Spin));
+        set_filter(&h, "mass");
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        assert!(h.has(card_id::<melon_core::RigidBody>().with("header")));
+        assert!(!h.has(card_id::<Spin>().with("header")));
+        assert!(!h.has(card_id::<Transform>().with("header")));
+        assert!(!h.has(egui::Id::new("inspector_no_match")));
+    }
+
+    #[test]
+    fn filter_no_match_shows_message() {
+        let mut h = entity_with(body(0.0));
+        set_filter(&h, "zzzq");
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        assert!(h.has(egui::Id::new("inspector_no_match")));
+        assert!(!h.has(card_id::<melon_core::RigidBody>().with("header")));
+        // The header and the filter stay.
+        assert!(h.has(egui::Id::new("inspector_name")));
+        assert!(h.has(egui::Id::new("inspector_filter")));
+    }
+
+    #[test]
+    fn typing_then_selecting_other_entity_does_not_edit_it() {
+        let mut h = entity_with(Spin);
+        let a = h.entity;
+        let b = spawn_b(&mut h, Spin);
+        // A name being typed.
+        h.type_into(egui::Id::new("inspector_name"), vec![text("X")]);
+        h.select(b);
+        assert_eq!(history::name_of(&h.world, b), "B");
+        assert_eq!(h.steps(), 0);
+        // A number being typed.
+        h.select(a);
+        h.type_into(position_x(), vec![text("9")]);
+        h.select(b);
+        assert_eq!(h.world.get::<Transform>(b).unwrap().translation.x, 0.0);
+        assert_eq!(history::name_of(&h.world, b), "B");
+    }
+
+    #[test]
+    fn drag_is_one_undo_step() {
+        let mut h = entity_with(Spin);
+        h.scrub(position_x(), false);
+        assert!(h.world.get::<Transform>(h.entity).unwrap().translation.x > 1.0);
+        assert_eq!(h.steps(), 1);
+    }
+
+    #[test]
+    fn cancelled_drag_records_no_step() {
+        let mut h = entity_with(Spin);
+        h.scrub(position_x(), true);
+        let x = h.world.get::<Transform>(h.entity).unwrap().translation.x;
+        assert_eq!(x, 0.0);
+        assert_eq!(h.steps(), 0);
     }
 
     #[test]
@@ -6400,7 +6817,7 @@ Connections:  {
     #[test]
     fn removing_the_rigid_body_removes_the_rapier_body() {
         let mut h = fixed_body_entity();
-        h.click(card_id::<melon_core::RigidBody>().with("remove"));
+        h.menu(card_id::<melon_core::RigidBody>(), "menu_remove");
         assert!(h.world.get::<melon_core::RigidBody>(h.entity).is_none());
         assert!(
             h.world

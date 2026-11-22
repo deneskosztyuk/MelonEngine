@@ -1940,4 +1940,55 @@ mod tests {
             "{shown}"
         );
     }
+
+    #[test]
+    fn linked_vector_leaves_a_zero_axis_alone() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("vec");
+        let mut axes = [1.0f32, 0.0, 4.0];
+        let mut time = 0.0;
+        let mut frame = |axes: &mut [f32; 3], events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut linked = true;
+            let _ = ctx.run_ui(input, |ui| {
+                vector_ui(ui, id, axes, None, Some(&mut linked));
+            });
+        };
+        frame(&mut axes, vec![]);
+        let pos = ctx
+            .read_response(id.with(0usize).with("spin"))
+            .unwrap()
+            .rect
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![],
+            vec![egui::Event::Text("2".into())],
+            vec![key],
+            vec![],
+        ] {
+            frame(&mut axes, events);
+        }
+        assert_eq!(axes, [2.0, 0.0, 8.0]);
+    }
 }
