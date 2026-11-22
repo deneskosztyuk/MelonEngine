@@ -1016,7 +1016,29 @@ pub fn run_editor(root: PathBuf, game: GameSource, play: bool) -> std::process::
     if let Err(e) = event_loop.run_app(&mut app) {
         tracing::error!("event loop exited with error: {e:?}");
     }
+    return_to_manager();
     std::process::ExitCode::SUCCESS
+}
+
+/// After the editor exits (Close Project, Exit, window X): start the project
+/// manager when it is not already waiting on us. Never waits on it.
+#[cfg(feature = "editor")]
+fn return_to_manager() {
+    use melon_editor::return_path::{ReturnAction, return_action};
+    let path_file = melon_core::project::config_dir().join(melon_core::project::MANAGER_PATH_FILE);
+    match return_action(std::env::var_os("MELON_MANAGER_EXE"), &path_file) {
+        ReturnAction::Exit => {}
+        ReturnAction::Spawn(exe) => {
+            let mut command = std::process::Command::new(&exe);
+            if let Some(dir) = exe.parent() {
+                command.current_dir(dir);
+            }
+            if let Err(error) = command.spawn() {
+                tracing::error!(%error, exe = %exe.display(), "could not start the project manager");
+            }
+        }
+        ReturnAction::ExitWithWarning(message) => tracing::warn!("{message}"),
+    }
 }
 
 #[cfg(test)]

@@ -41,6 +41,7 @@ pub mod play;
 pub mod player_settings;
 pub mod project_settings;
 pub mod quality_settings;
+pub mod return_path;
 pub mod scene;
 pub mod theme;
 pub mod thumbnails;
@@ -106,6 +107,8 @@ pub enum PendingOperation {
     NewScene,
     /// File > Exit: the host saves the layout and closes the window.
     Exit,
+    /// File > Close Project: like Exit; the host then returns to the project manager.
+    CloseProject,
 }
 
 enum DialogChannel {
@@ -139,6 +142,8 @@ pub struct Editor {
     confirm_open: Option<std::path::PathBuf>,
     /// File > New Scene is waiting for Save / Don't Save / Cancel.
     confirm_new: bool,
+    /// File > Close Project asked; waiting for the answer.
+    confirm_close: bool,
     /// The Content Browser tab was drawn last frame (it takes OS file drops).
     content_shown: bool,
     /// The Content Browser tab (not the drawer) was drawn last frame;
@@ -261,6 +266,7 @@ impl Default for Editor {
             delete_confirm: None,
             confirm_open: None,
             confirm_new: false,
+            confirm_close: false,
             content_shown: false,
             content_tab_shown: false,
             drawer: drawer::DrawerState::default(),
@@ -627,6 +633,7 @@ impl Editor {
             match shortcut {
                 Shortcut::ReleaseGame => world.insert_resource(InputFocus::Editor),
                 Shortcut::Save => self.save(world),
+                Shortcut::CloseProject => self.request_close_project(world),
                 // With the Content Browser focused, Delete is its file delete.
                 Shortcut::Delete if self.content.has_focus() => {}
                 Shortcut::Delete => self.delete_selected(world),
@@ -695,6 +702,18 @@ impl Editor {
                     .clicked()
                 {
                     self.open_dialog(true);
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        !self.confirm_close,
+                        egui::Button::new("Close Project").shortcut_text("Ctrl+Shift+W"),
+                    )
+                    .on_hover_text("Close the editor and return to the project list.")
+                    .clicked()
+                {
+                    self.request_close_project(world);
+                    ui.close();
                 }
                 if ui.button("Build…").clicked() {
                     self.build_window.open = true;
@@ -1091,7 +1110,7 @@ impl Editor {
     pub fn run_pending_operation(&mut self, world: &mut World) -> bool {
         match self.take_pending_operation() {
             None => false,
-            Some(PendingOperation::Exit) => {
+            Some(PendingOperation::Exit | PendingOperation::CloseProject) => {
                 self.save_layout();
                 true
             }
@@ -1170,6 +1189,24 @@ impl Editor {
             return;
         }
         self.set_status("New scene".to_string());
+    }
+
+    /// File > Close Project: stop Play, then ask before closing.
+    fn request_close_project(&mut self, world: &mut World) {
+        if sim_state(world) != SimulationState::Editing
+            && let Err(error) = play::stop(world)
+        {
+            self.set_status_error(format!("Could not stop playing: {error}"));
+            return;
+        }
+        self.confirm_close = true;
+    }
+
+    /// Act on the answer to "Close project?".
+    pub fn resolve_close(&mut self, confirmed: bool) {
+        if std::mem::take(&mut self.confirm_close) && confirmed {
+            self.pending_operation = Some(PendingOperation::CloseProject);
+        }
     }
 
     /// Act on the answer to "New scene?": Save writes the current scene
@@ -1515,6 +1552,32 @@ impl Editor {
         }
     }
 
+    /// Close Project / Cancel before File > Close Project.
+    fn close_project_dialog(&mut self, ui: &egui::Ui) {
+        if !self.confirm_close {
+            return;
+        }
+        let mut confirmed = None;
+        let modal = egui::Modal::new(egui::Id::new("close_project")).show(ui.ctx(), |ui| {
+            ui.heading("Close project?");
+            ui.label("Unsaved changes in the current scene are lost.");
+            ui.horizontal(|ui| {
+                if ui.button("Close Project").clicked() {
+                    confirmed = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    confirmed = Some(false);
+                }
+            });
+        });
+        if confirmed.is_none() && modal.should_close() {
+            confirmed = Some(false);
+        }
+        if let Some(confirmed) = confirmed {
+            self.resolve_close(confirmed);
+        }
+    }
+
     /// Save / Don't Save / Cancel before File > New Scene.
     fn new_scene_dialog(&mut self, world: &mut World, ui: &egui::Ui) {
         if !self.confirm_new {
@@ -1708,6 +1771,7 @@ impl Editor {
         self.delete_dialog(world, ui);
         self.open_scene_dialog(world, ui);
         self.new_scene_dialog(world, ui);
+        self.close_project_dialog(ui);
         self.take_dropped_files(ui);
         self.content_tab_shown = false;
 
@@ -3480,6 +3544,8 @@ pub enum Shortcut {
     Redo,
     /// Ctrl+D.
     Duplicate,
+    /// Ctrl+Shift+W.
+    CloseProject,
     /// F2: rename in the Hierarchy.
     Rename,
 }
@@ -3507,6 +3573,7 @@ pub fn shortcut_for(
     match key {
         egui::Key::S if ctrl => Some(Shortcut::Save),
         egui::Key::Delete => Some(Shortcut::Delete),
+        egui::Key::W if ctrl && shift => Some(Shortcut::CloseProject),
         egui::Key::W if !flying && !ctrl => Some(Shortcut::Move),
         egui::Key::E if !flying && !ctrl => Some(Shortcut::Rotate),
         egui::Key::R if !flying && !ctrl => Some(Shortcut::Scale),
@@ -3581,7 +3648,8 @@ impl egui_dock::TabViewer for EditorTabs<'_> {
                 self.editor.content_tab_shown = true;
                 self.editor.content.blocked = self.editor.delete_confirm.is_some()
                     || self.editor.confirm_open.is_some()
-                    || self.editor.confirm_new;
+                    || self.editor.confirm_new
+                    || self.editor.confirm_close;
                 let playing = self
                     .world
                     .get_resource::<melon_core::AudioPreview>()
@@ -4800,6 +4868,39 @@ Connections:  {
         editor.redo(&mut world);
         assert_eq!(world_environments(&mut world), created, "back with its ref");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn close_project_needs_confirm() {
+        let (mut editor, mut world, root) = browser_project("close_confirm");
+        editor.request_close_project(&mut world);
+        assert!(editor.confirm_close);
+        assert!(editor.pending_operation.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn confirm_close_sets_pending() {
+        let (mut editor, mut world, root) = browser_project("close_pending");
+        editor.request_close_project(&mut world);
+        editor.resolve_close(false);
+        assert!(!editor.confirm_close && editor.pending_operation.is_none());
+        editor.request_close_project(&mut world);
+        editor.resolve_close(true);
+        assert!(!editor.confirm_close);
+        assert!(matches!(
+            editor.pending_operation,
+            Some(PendingOperation::CloseProject)
+        ));
+        assert!(editor.run_pending_operation(&mut world), "host exits");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn close_project_shortcut_maps_and_waits_for_typing() {
+        let s = |typing| shortcut_for(egui::Key::W, true, true, typing, false);
+        assert_eq!(s(false), Some(Shortcut::CloseProject));
+        assert_eq!(s(true), None);
     }
 
     #[test]

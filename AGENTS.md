@@ -252,6 +252,16 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   fills a `ViewportInput` and shows the `ViewportTarget` image; the scene
   always renders into `ViewportTarget` (HDR at `RenderQuality::msaa` samples, then tonemap). egui must
   sample it through `ViewportTarget::ui_view()` (non-sRGB), or it darkens.
+- **Close Project (`return_path.rs`).** File > Close Project (Ctrl+Shift+W,
+  not while typing; enabled in every state) stops Play, asks "Close
+  project?" (`confirm_close`), then `PendingOperation::CloseProject` makes
+  `run_pending_operation` save the layout and return `true`. Every editor
+  exit (that, Exit, window X) ends in the host's `return_to_manager`, once,
+  after the event loop: `return_action(MELON_MANAGER_EXE, config_dir()/
+  manager_path.txt)` = `Exit` (env set: the manager waits and reappears),
+  `Spawn(exe)` (editor started by hand: detached, never waited on, cwd = the
+  exe's folder) or a warning (no env, file missing / blank / exe missing).
+  Player builds have none of it.
 - **Edit mode.** The engine starts in `SimulationState::Editing`: no fixed
   steps, no game systems. Play / Pause / Stop live in `melon_editor::play`
   (F5 / F6 / Shift+F5). Game systems in `Update` need

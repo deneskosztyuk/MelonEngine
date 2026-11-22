@@ -15,6 +15,9 @@ engine itself (rendering, physics, audio, scenes, assets).
 | `assets/` | Models, textures, scenes (`assets/scenes/main.ron`), environments. Every file has a `.meta` sidecar with its GUID: commit it, and move or rename an asset only together with its `.meta`. |
 | `config/` | `player.ron` and other settings; missing files take defaults |
 
+File > Close Project (Ctrl+Shift+W) in the editor closes it and returns to the
+project manager.
+
 Engine crates are path dependencies on `{{engine}}`. Run cargo per package
 (`-p {{crate}}_editor`, `-p {{crate}}_player --no-default-features`), not
 `--workspace`.
