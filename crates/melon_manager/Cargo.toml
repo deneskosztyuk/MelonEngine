@@ -13,3 +13,4 @@ melon_core.workspace = true
 melon_editor.workspace = true
 ron.workspace = true
 serde.workspace = true
+serde_json.workspace = true

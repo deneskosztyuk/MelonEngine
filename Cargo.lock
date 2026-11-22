@@ -2392,6 +2392,7 @@ dependencies = [
  "melon_editor",
  "ron",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -42,4 +42,4 @@ play:
 
 # Package the game into <out>/<GameName>/ (exe + game.pak).
 package out:
-    cargo run -p {{crate}}_editor --release --no-default-features --features editor -- --package {{out}}
+    cargo run -p {{crate}}_editor --release --no-default-features --features editor -- --package "{{out}}"

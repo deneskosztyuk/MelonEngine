@@ -39,6 +39,8 @@ pub struct Launch {
     child: Child,
     rx: Receiver<String>,
     lines: VecDeque<String>,
+    /// Lines ever received (the log keeps only the last `MAX_LINES`).
+    pushed: usize,
     phase: Phase,
     started: Instant,
     ran: bool,
@@ -90,6 +92,7 @@ impl Launch {
             child,
             rx,
             lines: VecDeque::new(),
+            pushed: 0,
             phase: Phase::Building { done: 0, total: 0 },
             started: Instant::now(),
             ran: false,
@@ -123,6 +126,10 @@ impl Launch {
 
     pub fn lines(&self) -> &VecDeque<String> {
         &self.lines
+    }
+
+    pub fn pushed(&self) -> usize {
+        self.pushed
     }
 
     pub fn cancel(&mut self) {
@@ -161,6 +168,7 @@ impl Launch {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
+        self.pushed += 1;
     }
 }
 

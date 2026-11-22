@@ -1,67 +1,45 @@
-//! End to end: build the player, package a small project, run the packaged
-//! game for 30 frames and check it loads its startup scene and exits 0.
+//! End to end: build the player of a generated project, package it, run the
+//! packaged game for 30 frames and check it loads its startup scene and exits 0.
 //! Needs a GPU and a full release build (minutes the first time), so it is
-//! ignored by default: `cargo test -p melon_host --test package_smoke -- --ignored`.
+//! ignored by default: `cargo test -p melon_manager --test package_smoke -- --ignored`.
+
+mod common;
 
 use std::io::Read;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use melon_core::PlayerSettings;
 use melon_core::package::{build_player, package_game};
 
-// TODO(Task 9 of the project manager plan): the engine repo has no player crate
-// any more. These checks stay ignored until they use the generated project's
-// `<crate>_player`; this name is a placeholder.
-const PLAYER_CRATE: &str = "melon_player";
-
-const SCENE: &str = r#"(
-    version: 6,
-    entities: [
-        (
-            name: "Ground",
-            model: Some("builtin:cube"),
-            components: {
-                "melon_core::components::Transform": (
-                    translation: (x: 0.0, y: -0.5, z: 0.0),
-                    rotation: (x: 0.0, y: 0.0, z: 0.0, w: 1.0),
-                    scale: (x: 4.0, y: 1.0, z: 4.0),
-                ),
-            },
-        ),
-    ],
-    name_counter: 1,
-)"#;
+/// One generated project and its release player, built once for all tests.
+fn built() -> &'static (PathBuf, PathBuf) {
+    static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let (_, root) = common::generate("smoke", "SmokeGame");
+        let exe = build_player(
+            &root,
+            "smokegame_player",
+            &mut |line| eprintln!("{line}"),
+            &AtomicBool::new(false),
+        )
+        .expect("player builds");
+        (root, exe)
+    })
+}
 
 #[test]
 #[ignore = "needs a GPU and a full release build; run with --ignored"]
 fn packaged_game_starts_loads_its_scene_and_exits_cleanly() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let exe = build_player(
-        &workspace,
-        PLAYER_CRATE,
-        &mut |line| eprintln!("{line}"),
-        &AtomicBool::new(false),
-    )
-    .expect("player builds");
+    let (root, exe) = built();
+    let (settings, _) = PlayerSettings::load(&root.join("config/player.ron"));
+    let out = root.join("out");
+    let _ = std::fs::remove_dir_all(&out);
 
-    let root = std::env::temp_dir().join(format!("melon_smoke_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("assets/scenes")).unwrap();
-    std::fs::create_dir_all(root.join("config")).unwrap();
-    std::fs::write(root.join("assets/scenes/main.ron"), SCENE).unwrap();
-    let settings = PlayerSettings {
-        game_name: "Smoke Game".into(),
-        startup_scene: "assets/scenes/main.ron".into(),
-        ..Default::default()
-    };
-    settings
-        .save(&root.join("config/player.ron"), false)
-        .unwrap();
-
-    let report = package_game(&root, &exe, &root.join("out"), &settings).unwrap();
+    let report = package_game(root, exe, &out, &settings).unwrap();
     assert!(report.dir.join("game.pak").is_file());
 
     // Run it from another folder, so nothing leans on the working directory.
@@ -90,19 +68,11 @@ fn packaged_game_starts_loads_its_scene_and_exits_cleanly() {
         "log:\n{log}"
     );
     assert!(log.contains("rendered 30 frames"), "log:\n{log}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Package a project whose `config/player.ron` is `player_ron` and run it.
 fn run_packaged(name: &str, player_ron: &str) -> (std::process::ExitStatus, String) {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let exe = build_player(
-        &workspace,
-        PLAYER_CRATE,
-        &mut |_| {},
-        &AtomicBool::new(false),
-    )
-    .expect("player builds");
+    let (_, exe) = built();
     let root = std::env::temp_dir().join(format!("melon_smoke_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
@@ -111,7 +81,7 @@ fn run_packaged(name: &str, player_ron: &str) -> (std::process::ExitStatus, Stri
         game_name: name.into(),
         ..Default::default()
     };
-    let report = package_game(&root, &exe, &root.join("out"), &settings).unwrap();
+    let report = package_game(&root, exe, &root.join("out"), &settings).unwrap();
     let output = Command::new(&report.exe)
         .args(["--frames", "5"])
         .current_dir(std::env::temp_dir())

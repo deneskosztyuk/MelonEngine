@@ -596,10 +596,11 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   `just test-fxc` runs the renderer GPU tests under FXC (all pass). First
   start of the player under FXC took about 2.5 s to "renderer ready"
   (about 1.0 s with DXC), then 60 frames in 0.5 s.
-  End-to-end check: `cargo test -p melon_host --test package_smoke --
-  --ignored` (builds the player, packages a temp project, runs it with
-  `--frames 30`); it is ignored and uses a placeholder crate until Task 9
-  (generated project) points it at a real `<crate>_player`.
+  End-to-end checks (ignored, need a GPU, minutes): `cargo test -p melon_manager
+  --test package_smoke -- --ignored` (generates a project, builds its player,
+  packages it, runs it with `--frames 30`) and `--test new_project_builds`
+  (generated project builds, hot-reload dylib builds, player runs, its gate
+  passes).
 - **Light direction sign.** `Light::direction` is the direction light travels
   (from the light into the scene). Shaders want the opposite; pass
   `Light::to_light()`.
