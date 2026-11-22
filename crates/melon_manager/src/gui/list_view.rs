@@ -268,7 +268,7 @@ fn row(
     } else if resp.hovered() {
         painter.rect_filled(rect, radius, colors::ROW_HOVER);
     } else {
-        painter.rect_filled(rect, radius, colors::INSPECTOR_ROWS[index % 2]);
+        painter.rect_filled(rect, radius, colors::PROJECT_ROWS[index % 2]);
     }
     if reveal {
         resp.scroll_to_me(None);
