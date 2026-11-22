@@ -139,6 +139,19 @@ pub fn paste_value(
     target.try_apply(value.as_ref()).is_ok()
 }
 
+/// The registry of the asset cards' plain values (numbers, bools, strings,
+/// colour arrays), which are not components, so `copy_value` / `paste_value`
+/// can serialise them.
+pub fn card_registry() -> &'static TypeRegistry {
+    static REGISTRY: std::sync::OnceLock<TypeRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = TypeRegistry::default();
+        registry.register::<[f32; 3]>();
+        registry.register::<[f32; 4]>();
+        registry
+    })
+}
+
 /// What a property surface draws with. `path` is the property path of the
 /// row about to be drawn (`SpotLight.outer_angle`): callers extend it around
 /// each `property_row`. `rows` counts the rows that matched the filter.

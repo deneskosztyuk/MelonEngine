@@ -2256,9 +2256,7 @@ impl Editor {
         if let Some((path, details)) = &asset {
             self.asset_card(ui, path, details);
             if details.kind == content::AssetKind::Model && import_card::has_settings(path) {
-                let mut fills = theme::colors::INSPECTOR_CARDS;
-                fills.swap(0, 1);
-                import_card::show(ui, &mut fills, path);
+                import_card::show(ui, path);
             }
             if details.kind == content::AssetKind::Material {
                 material_card::show(ui, path, world.get_resource::<AssetServer>());
@@ -3215,14 +3213,6 @@ fn fit_collider_to_model(world: &mut World, entity: Entity) {
     }
 }
 
-fn card_frame(fill: egui::Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, theme::colors::BORDER))
-        .corner_radius(theme::sizes::RADIUS)
-        .inner_margin(theme::sizes::SPACING)
-}
-
 /// A component's category bar (`property::category_bar`, fixed ids as there;
 /// menu items `id.with("menu_reset" | "menu_copy" | "menu_paste" |
 /// "menu_remove")`) around `body`, which edits `value`. The menu acts on
@@ -3369,28 +3359,6 @@ fn transform_ui(
     changed
 }
 
-fn inspector_card(
-    ui: &mut egui::Ui,
-    fills: &mut [egui::Color32; 2],
-    title: &str,
-    rows: impl FnOnce(&mut egui::Ui),
-) {
-    card_frame(fills[0]).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        egui::CollapsingHeader::new(title)
-            .id_salt(title)
-            .default_open(true)
-            .show_unindented(ui, |ui| {
-                egui::Grid::new(("inspector_rows", title))
-                    .num_columns(2)
-                    .spacing([8.0, theme::sizes::SPACING])
-                    .with_row_color(|row, _| Some(theme::colors::INSPECTOR_ROWS[row % 2]))
-                    .show(ui, rows);
-            });
-    });
-    fills.swap(0, 1);
-}
-
 impl Editor {
     /// The Content Browser's selected file or folder, read-only.
     fn asset_card(
@@ -3429,54 +3397,73 @@ impl Editor {
             Ok((_, None)) => "no meshes".to_string(),
             Err(_) => "unknown".to_string(),
         });
-        let mut fills = theme::colors::INSPECTOR_CARDS;
-        inspector_card(ui, &mut fills, "Asset", |ui| {
-            let name = ui.label("Name");
-            ui.interact(
-                name.rect,
-                egui::Id::new("inspector_asset_card"),
-                egui::Sense::hover(),
-            );
-            inspector_value(ui, &details.name);
-            ui.end_row();
-            ui.label("Path");
-            inspector_value(ui, &details.path);
-            ui.end_row();
-            ui.label("Type");
-            inspector_value(ui, details.kind.label());
-            ui.end_row();
-            if details.kind != content::AssetKind::Folder {
-                ui.label("Size");
-                inspector_value(ui, content::format_size(details.size));
-                ui.end_row();
-            }
-            ui.label("Modified");
-            inspector_value(
-                ui,
-                details
-                    .modified
-                    .map_or_else(|| "unknown".to_string(), content::format_modified),
-            );
-            ui.end_row();
-            ui.label("GUID");
-            inspector_value(
-                ui,
-                details
-                    .guid
-                    .map_or_else(|| "none".to_string(), |g| g.to_string()),
-            );
-            ui.end_row();
-            if let Some(meshes) = &meshes {
-                ui.label("Meshes");
-                inspector_value(ui, meshes);
-                ui.end_row();
-            }
-            if let Some(bounds) = &bounds {
-                ui.label("Bounds");
-                inspector_value(ui, bounds);
-                ui.end_row();
-            }
-        });
+        let mut rows = vec![
+            ("name", "Name", details.name.clone()),
+            ("path", "Path", details.path.clone()),
+            ("type", "Type", details.kind.label().to_string()),
+        ];
+        if details.kind != content::AssetKind::Folder {
+            rows.push(("size", "Size", content::format_size(details.size)));
+        }
+        rows.push((
+            "modified",
+            "Modified",
+            details
+                .modified
+                .map_or_else(|| "unknown".to_string(), content::format_modified),
+        ));
+        rows.push((
+            "guid",
+            "GUID",
+            details
+                .guid
+                .map_or_else(|| "none".to_string(), |g| g.to_string()),
+        ));
+        if let Some(meshes) = meshes {
+            rows.push(("meshes", "Meshes", meshes));
+        }
+        if let Some(bounds) = bounds {
+            rows.push(("bounds", "Bounds", bounds));
+        }
+        let mut cx = property::Cx::new(
+            property::card_registry(),
+            "",
+            "Asset",
+            egui::Id::new("inspector_asset_fold"),
+        );
+        property::section(
+            ui,
+            &mut cx,
+            egui::Id::new("inspector_asset_section"),
+            "Asset",
+            0,
+            None,
+            |ui, cx| {
+                for (name, label, text) in &rows {
+                    // Read-only: Copy Value and Copy Property Path work, nothing reverts.
+                    cx.path = format!("Asset.{name}");
+                    let id = if *name == "name" {
+                        egui::Id::new("inspector_asset_card")
+                    } else {
+                        egui::Id::new(("inspector_asset_row", *name))
+                    };
+                    property::property_row(
+                        ui,
+                        cx,
+                        id,
+                        label,
+                        None,
+                        &mut text.clone(),
+                        None,
+                        |ui, _| {
+                            inspector_value(ui, text);
+                            false
+                        },
+                    );
+                }
+                false
+            },
+        );
     }
 }
 
@@ -5576,6 +5563,58 @@ Connections:  {
             ctx.read_response(import_card::apply_id(&root.join("assets/models/x.glb")))
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn import_scale_uses_spin_slider() {
+        let (mut editor, mut world, root, fbx) = fbx_browser_project("fbx_import_spin");
+        editor.content.select(Some(fbx));
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            import_frame(&ctx, &mut editor, &mut world, None);
+        }
+        let scale = egui::Id::new(("import_row", "scale")).with("spin");
+        assert!(ctx.read_response(scale).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn asset_card_rows_copyable() {
+        let (mut editor, mut world, root) = browser_project("asset_copy");
+        editor
+            .content
+            .select(Some(root.join("assets/models/x.glb")));
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            import_frame(&ctx, &mut editor, &mut world, None);
+        }
+        let row = egui::Id::new(("inspector_asset_row", "path"));
+        let rect = ctx.read_response(row).expect("path row").rect;
+        // The label is left of the value column.
+        let pos = egui::pos2(30.0, rect.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = vec![egui::Event::PointerMoved(pos), button(true), button(false)];
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| editor.build_inspector(&mut world, ui),
+        );
+        for _ in 0..2 {
+            import_frame(&ctx, &mut editor, &mut world, None);
+        }
+        import_frame(&ctx, &mut editor, &mut world, Some(row.with("menu_copy")));
+        let copied = ctx
+            .data(|d| d.get_temp::<property::Clipboard>(egui::Id::new("inspector_clipboard")))
+            .expect("copied");
+        assert!(copied.ron.contains("x.glb"), "{}", copied.ron);
         let _ = std::fs::remove_dir_all(&root);
     }
 

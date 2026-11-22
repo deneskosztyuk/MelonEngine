@@ -657,6 +657,40 @@ fn spin(
     slider.show(ui, id.with("spin")).changed()
 }
 
+/// A property row for an `f32` of an asset card (`id.with("spin")` is the field).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn float_row(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    id: egui::Id,
+    label: &str,
+    doc: Option<&str>,
+    value: &mut f32,
+    default: f32,
+    hint: &EditHint,
+) -> bool {
+    property_row(ui, cx, id, label, doc, value, Some(&default), |ui, v| {
+        v.try_downcast_mut::<f32>()
+            .is_some_and(|v| number_f32(ui, id, v, Some(hint)))
+    })
+}
+
+/// A property row for a `bool` of an asset card (checkbox "On").
+pub(crate) fn bool_row(
+    ui: &mut egui::Ui,
+    cx: &mut Cx,
+    id: egui::Id,
+    label: &str,
+    doc: Option<&str>,
+    value: &mut bool,
+    default: bool,
+) -> bool {
+    property_row(ui, cx, id, label, doc, value, Some(&default), |ui, v| {
+        v.try_downcast_mut::<bool>()
+            .is_some_and(|v| ui.checkbox(v, "On").changed())
+    })
+}
+
 fn number_f32(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, hint: Option<&EditHint>) -> bool {
     let mut x = f64::from(*v);
     let any = (f64::NEG_INFINITY, f64::INFINITY);

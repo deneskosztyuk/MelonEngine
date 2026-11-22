@@ -17,19 +17,10 @@ use melon_core::{AssetRef, AssetServer, EnvironmentAsset, EnvironmentPreview};
 
 use crate::inspect::{FieldWidget, FieldWidgets, WidgetKind, reflect_ui_with};
 use crate::material_card::should_write;
-use crate::property::Cx;
+use crate::property::{Cx, count_changes, section, sentence_case};
 
 /// Texture files a sky texture can use.
 const TEXTURE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "hdr"];
-
-/// `sky_texture` -> `Sky texture`.
-fn title(name: &str) -> String {
-    let mut chars = name.replace('_', " ").chars().collect::<Vec<_>>();
-    if let Some(first) = chars.first_mut() {
-        *first = first.to_ascii_uppercase();
-    }
-    chars.into_iter().collect()
-}
 
 /// An unsaved edit and the frame it was last drawn on.
 #[derive(Clone)]
@@ -130,31 +121,37 @@ pub fn show(ui: &mut egui::Ui, world: &mut World, project_root: &Path, path: &st
             _ => &[],
         };
         let default_asset = EnvironmentAsset::default();
+        let fold_key = egui::Id::new(("environment_card", path));
         for (i, name) in names.iter().copied().enumerate() {
             let melon_core::bevy_reflect::ReflectMut::Struct(fields) = asset.reflect_mut() else {
                 break;
             };
-            let Some(section) = fields.field_at_mut(i) else {
+            let Some(data) = fields.field_at_mut(i) else {
                 continue;
             };
-            let widgets = section_widgets(&*section, project_root);
+            let widgets = section_widgets(&*data, project_root);
             let section_default = match default_asset.reflect_ref() {
                 ReflectRef::Struct(s) => s.field_at(i),
                 _ => None,
             };
-            let header = egui::CollapsingHeader::new(title(name))
-                .id_salt(("environment_section", path, name))
-                .default_open(matches!(name, "sun" | "sky"))
-                .show(ui, |ui| {
-                    let id = egui::Id::new(("environment_fields", path, name));
-                    let mut cx = Cx::new(&registry, "", name, id);
-                    changed |= reflect_ui_with(ui, &mut cx, id, section, section_default, &widgets);
-                });
-            // Fixed id over the header (widget ids are positional).
-            ui.interact(
-                header.header_response.rect,
-                egui::Id::new(("environment_section", name)),
-                egui::Sense::hover(),
+            let id = egui::Id::new(("environment_fields", path, name));
+            let section_id = egui::Id::new(("environment_section", name));
+            // Only Sun and Sky start open.
+            let open_id = fold_key.with(section_id);
+            if ui.data(|d| d.get_temp::<bool>(open_id)).is_none() {
+                let open = matches!(name, "sun" | "sky");
+                ui.data_mut(|d| d.insert_temp(open_id, open));
+            }
+            let changes = section_default.map_or(0, |d| count_changes(&*data, d));
+            let mut cx = Cx::new(&registry, "", name, fold_key);
+            changed |= section(
+                ui,
+                &mut cx,
+                section_id,
+                &sentence_case(name),
+                changes,
+                None,
+                |ui, cx| reflect_ui_with(ui, cx, id, &mut *data, section_default, &widgets),
             );
         }
     }
@@ -380,7 +377,7 @@ mod tests {
         frame(&ctx, &mut world, &root, vec![]);
         frame(&ctx, &mut world, &root, vec![]);
         assert!(
-            ctx.read_response(egui::Id::new(("environment_section", "sun")))
+            ctx.read_response(egui::Id::new(("environment_section", "sun")).with("header"))
                 .is_some()
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -415,7 +412,7 @@ mod tests {
         frame(&ctx, &mut world, &root, vec![]);
         for name in ["sun", "ambient", "sky", "fog", "ao", "gi", "bloom"] {
             assert!(
-                ctx.read_response(egui::Id::new(("environment_section", name)))
+                ctx.read_response(egui::Id::new(("environment_section", name)).with("header"))
                     .is_some(),
                 "{name}"
             );
@@ -445,6 +442,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn env_section_shows_change_count() {
+        let root = project("changes");
+        let mut asset = EnvironmentAsset::default();
+        asset.fog.density = 0.5;
+        asset.save(&root.join("assets/a.env")).unwrap();
+        let mut world = world_for(&root);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut world, &root, vec![]);
+        // Fog starts folded.
+        let shown = drawn_text(&ctx, &mut world, &root);
+        assert!(shown.contains("(1 change)"), "{shown}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn env_field_revert_writes_default() {
+        let root = project("revert");
+        let file = root.join("assets/a.env");
+        let mut asset = EnvironmentAsset::default();
+        asset.sun.elevation += 5.0;
+        asset.save(&file).unwrap();
+        let mut world = world_for(&root);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut world, &root, vec![]);
+        frame(&ctx, &mut world, &root, vec![]);
+        let revert = egui::Id::new(("environment_fields", "assets/a.env", "sun"))
+            .with("elevation")
+            .with("revert");
+        let pos = ctx
+            .read_response(revert)
+            .expect("revert arrow")
+            .rect
+            .center();
+        frame(
+            &ctx,
+            &mut world,
+            &root,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        frame(&ctx, &mut world, &root, vec![button(pos, true)]);
+        frame(&ctx, &mut world, &root, vec![button(pos, false)]);
+        frame(&ctx, &mut world, &root, vec![]);
+        assert_eq!(
+            EnvironmentAsset::read(&file).unwrap(),
+            EnvironmentAsset::default()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn drawn_text(ctx: &egui::Context, world: &mut World, root: &Path) -> String {
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
             show(ui, world, root, "assets/a.env")
@@ -464,7 +511,7 @@ mod tests {
         let shown = drawn_text(&ctx, &mut world, &root);
         assert!(shown.contains("Cannot read assets/a.env"), "{shown}");
         assert!(
-            ctx.read_response(egui::Id::new(("environment_section", "sun")))
+            ctx.read_response(egui::Id::new(("environment_section", "sun")).with("header"))
                 .is_none()
         );
         let _ = std::fs::remove_dir_all(&root);
