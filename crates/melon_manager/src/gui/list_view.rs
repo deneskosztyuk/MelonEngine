@@ -50,6 +50,7 @@ pub fn show(ui: &mut Ui, state: &mut ManagerState) {
         )
         .show(ui, |ui| {
             strip(ui, state, &mut actions);
+            state.drop_hidden_selection();
             list(ui, state, &mut actions);
         });
 
@@ -129,11 +130,11 @@ fn list(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            for &i in &order {
+            for (index, &i) in order.iter().enumerate() {
                 let r = &state.rows[i];
                 let selected = state.selected.as_ref() == Some(&r.entry.path);
                 let reveal = selected && state.reveal_selected;
-                row(ui, r, selected, reveal, now, actions);
+                row(ui, r, (index, selected, reveal), now, actions);
             }
         });
     state.reveal_selected = false;
@@ -157,7 +158,13 @@ fn empty_state(ui: &mut Ui, state: &mut ManagerState) {
     });
 }
 
-fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &mut Vec<Action>) {
+fn row(
+    ui: &mut Ui,
+    r: &Row,
+    (index, selected, reveal): (usize, bool, bool),
+    now: u64,
+    actions: &mut Vec<Action>,
+) {
     let path = &r.entry.path;
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), sizes::MANAGER_ROW),
@@ -177,6 +184,8 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
         );
     } else if resp.hovered() {
         painter.rect_filled(rect, radius, colors::SURFACE_RAISED);
+    } else {
+        painter.rect_filled(rect, radius, colors::INSPECTOR_ROWS[index % 2]);
     }
     if reveal {
         resp.scroll_to_me(None);
@@ -233,7 +242,8 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
             egui::vec2(width, sizes::INPUT_HEIGHT),
         );
         let clicked = ui
-            .put(button, Button::new(label))
+            .new_child(egui::UiBuilder::new().max_rect(button))
+            .add(Button::new(label))
             .on_hover_text("Remove from the list (Del). Files are not deleted.")
             .clicked();
         if clicked {
@@ -245,10 +255,16 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
 
     // Left column: name + version, then the path.
     let left = star.right() + sizes::SPACING;
-    let top = rect.top() + sizes::SPACING;
-    let bottom = rect.bottom() - sizes::SPACING;
+    // Line 1 sits on the row's middle, line 2 hangs from it: both columns are centred.
+    let mid = rect.center().y;
     let painter = ui.painter();
-    let name = painter.text(egui::pos2(left, top), Align2::LEFT_TOP, &r.name, body, ink);
+    let name = painter.text(
+        egui::pos2(left, mid),
+        Align2::LEFT_BOTTOM,
+        &r.name,
+        body,
+        ink,
+    );
     if let Some(v) = &r.version {
         painter.text(
             egui::pos2(name.right() + sizes::SPACING, name.bottom()),
@@ -261,8 +277,8 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
     let left_width = (right - left) * LEFT_SHARE;
     let path_text = path.to_string_lossy();
     painter.text(
-        egui::pos2(left, bottom),
-        Align2::LEFT_BOTTOM,
+        egui::pos2(left, mid),
+        Align2::LEFT_TOP,
         middle_truncate(&path_text, (left_width / char_width) as usize),
         small.clone(),
         colors::TEXT_MUTED,
@@ -270,8 +286,8 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
 
     // Right column: last opened, then the state line.
     painter.text(
-        egui::pos2(right, top),
-        Align2::RIGHT_TOP,
+        egui::pos2(right, mid),
+        Align2::RIGHT_BOTTOM,
         relative_time(r.entry.last_opened, now),
         small.clone(),
         colors::TEXT_MUTED,
@@ -279,8 +295,8 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
     let right_chars = ((right - left) * (1.0 - LEFT_SHARE) / char_width) as usize;
     let state_line = |text: String, color| {
         painter.text(
-            egui::pos2(right, bottom),
-            Align2::RIGHT_BOTTOM,
+            egui::pos2(right, mid),
+            Align2::RIGHT_TOP,
             middle_truncate(&text, right_chars),
             small.clone(),
             color,
@@ -305,8 +321,8 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
                     colors::TEXT_MUTED,
                 );
                 let chip = egui::Rect::from_min_max(
-                    egui::pos2(right - galley.size().x, bottom - galley.size().y),
-                    egui::pos2(right, bottom),
+                    egui::pos2(right - galley.size().x, mid),
+                    egui::pos2(right, mid + galley.size().y),
                 )
                 .expand2(egui::vec2(sizes::SPACING, 1.0));
                 painter.rect_stroke(
@@ -316,7 +332,7 @@ fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &m
                     egui::StrokeKind::Inside,
                 );
                 painter.galley(
-                    egui::pos2(right - galley.size().x, bottom - galley.size().y),
+                    egui::pos2(right - galley.size().x, mid),
                     galley,
                     colors::TEXT_MUTED,
                 );

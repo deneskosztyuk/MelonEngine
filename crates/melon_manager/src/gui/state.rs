@@ -89,7 +89,20 @@ impl ManagerState {
         self.refresh();
     }
 
+    /// The filter can hide the selected row; it must not stay selected unseen.
+    pub fn drop_hidden_selection(&mut self) {
+        if let Some(sel) = &self.selected
+            && !self
+                .visible()
+                .iter()
+                .any(|&i| &self.rows[i].entry.path == sel)
+        {
+            self.selected = None;
+        }
+    }
+
     pub fn apply(&mut self, action: Action) {
+        self.drop_hidden_selection();
         if !matches!(action, Action::Refresh | Action::Key(..)) {
             self.status = None;
         }
@@ -349,6 +362,17 @@ mod tests {
     }
 
     #[test]
+    fn delete_ignores_selection_hidden_by_filter() {
+        let (mut s, _) = state("hidden", &["Alpha", "Beta"]);
+        let alpha = path_of(&s, "Alpha");
+        s.apply(Action::Select(alpha));
+        s.filter = "beta".into();
+        key(&mut s, egui::Key::Delete);
+        assert_eq!(s.list.entries.len(), 2);
+        assert_eq!(s.selected, None);
+    }
+
+    #[test]
     fn sort_choice_persists() {
         let (mut s, file) = state("sort", &["Alpha"]);
         s.apply(Action::SetSort(Sort::Name));
@@ -362,7 +386,7 @@ mod tests {
         let (mut s, _) = state("esc", &["Alpha", "Beta"]);
         let alpha = path_of(&s, "Alpha");
         s.apply(Action::Select(alpha.clone()));
-        s.filter = "zzz".into();
+        s.filter = "alp".into();
         key(&mut s, egui::Key::Escape);
         assert_eq!(s.filter, "");
         assert_eq!(s.selected, Some(alpha));
