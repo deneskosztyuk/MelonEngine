@@ -16,7 +16,8 @@ pub enum Sort {
     Name,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
 pub struct Entry {
     pub path: PathBuf,
     pub favourite: bool,
@@ -25,6 +26,7 @@ pub struct Entry {
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
 pub struct ProjectList {
     pub entries: Vec<Entry>,
     pub sort: Sort,
@@ -297,6 +299,18 @@ mod tests {
         };
         list.save(&file).unwrap();
         assert_eq!(ProjectList::load(&file), (list, None));
+    }
+
+    #[test]
+    fn older_file_without_new_fields_loads() {
+        let dir = temp("older");
+        let file = dir.join("projects.ron");
+        std::fs::write(&file, r#"(entries: [(path: "C:/a")])"#).unwrap();
+        let (list, msg) = ProjectList::load(&file);
+        assert_eq!(msg, None);
+        assert_eq!(list.sort, Sort::LastOpened);
+        assert_eq!(list.default_parent, None);
+        assert_eq!(list.entries, vec![entry("C:/a", false, None)]);
     }
 
     #[test]

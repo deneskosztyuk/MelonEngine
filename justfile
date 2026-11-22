@@ -63,3 +63,7 @@ game:
 # packaged player uses (the default looks for the Windows SDK's dxcompiler.dll).
 test-fxc:
     $env:WGPU_DX12_COMPILER = 'fxc'; cargo test -p melon_render
+
+# Open the project manager window (create, import and open projects).
+manager:
+    cargo run -p melon_manager

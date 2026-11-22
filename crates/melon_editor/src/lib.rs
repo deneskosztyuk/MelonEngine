@@ -2930,10 +2930,27 @@ impl EditorOverlay {
         editor: &mut Editor,
     ) {
         editor.viewport_texture = self.viewport_texture;
-        let raw_input = self.state.take_egui_input(window);
-        let full_output = self.ctx.run_ui(raw_input, |ui| {
+        self.run_ui(window, device, queue, encoder, |ui| {
             editor.build_ui(world, ui);
         });
+    }
+
+    /// `update` for any UI (the project manager's). Returns how long egui can
+    /// wait before it wants another frame.
+    pub fn run_ui(
+        &mut self,
+        window: &Window,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        build: impl FnMut(&mut egui::Ui),
+    ) -> std::time::Duration {
+        let raw_input = self.state.take_egui_input(window);
+        let full_output = self.ctx.run_ui(raw_input, build);
+        let repaint_after = full_output
+            .viewport_output
+            .get(&ViewportId::ROOT)
+            .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
 
         self.state
             .handle_platform_output(window, full_output.platform_output);
@@ -2960,6 +2977,7 @@ impl EditorOverlay {
             &self.paint_jobs,
             &self.screen_descriptor,
         );
+        repaint_after
     }
 
     /// Render egui into an existing render pass. The pass must have `'static`

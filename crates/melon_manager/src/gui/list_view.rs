@@ -1,0 +1,376 @@
+//! Draws the project list and turns clicks and keys into `Action`s.
+
+use egui::{Align, Align2, Button, CornerRadius, Layout, RichText, Sense, Stroke, TextStyle, Ui};
+use melon_editor::theme::{colors, sizes};
+
+use super::state::{Action, ManagerState, middle_truncate, relative_time};
+use crate::store::{EngineState, Row, Sort};
+
+/// Share of a row's width the name and path column may use.
+const LEFT_SHARE: f32 = 0.6;
+
+pub fn show(ui: &mut Ui, state: &mut ManagerState) {
+    let keys: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some((*key, *modifiers)),
+                _ => None,
+            })
+            .collect()
+    });
+    let mut actions = Vec::new();
+
+    egui::Panel::top("toolbar")
+        .exact_size(sizes::TOOLBAR_HEIGHT)
+        .frame(
+            egui::Frame::new()
+                .fill(colors::CHROME_RAISED)
+                .inner_margin(egui::vec2(sizes::SPACING, sizes::SPACING)),
+        )
+        .show(ui, |ui| toolbar(ui, state, &mut actions));
+    egui::Panel::bottom("status_bar")
+        .exact_size(sizes::STATUS_HEIGHT)
+        .frame(
+            egui::Frame::new()
+                .fill(colors::CHROME)
+                .inner_margin(egui::vec2(sizes::SPACING, 2.0)),
+        )
+        .show(ui, |ui| status_bar(ui, state));
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(colors::SURFACE)
+                .inner_margin(sizes::SPACING),
+        )
+        .show(ui, |ui| {
+            strip(ui, state, &mut actions);
+            list(ui, state, &mut actions);
+        });
+
+    for action in actions {
+        state.apply(action);
+    }
+    for (key, mods) in keys {
+        state.apply(Action::Key(key, mods));
+    }
+}
+
+fn toolbar(ui: &mut Ui, state: &ManagerState, actions: &mut Vec<Action>) {
+    let selected = state.selected.is_some();
+    ui.horizontal(|ui| {
+        let mut button = |ui: &mut Ui, label: &str, tip: &str, action: Action| {
+            let r = ui.add_enabled(selected, Button::new(label));
+            if r.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                actions.push(action);
+            }
+        };
+        button(
+            ui,
+            "Open Folder",
+            "Show the project folder in the file manager",
+            Action::OpenFolder,
+        );
+        ui.separator();
+        button(
+            ui,
+            "Remove from list",
+            "Remove from the list (Del). Files are not deleted.",
+            Action::Remove,
+        );
+    });
+}
+
+fn strip(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        let sort_width = sizes::QUALITY_DROPDOWN;
+        let filter = ui.add(
+            egui::TextEdit::singleline(&mut state.filter)
+                .hint_text("Filter projects")
+                .desired_width(ui.available_width() - sort_width - 2.0 * sizes::SPACING),
+        );
+        if state.focus_filter {
+            filter.request_focus();
+            state.focus_filter = false;
+        }
+        state.typing = filter.has_focus();
+        filter.on_hover_text("Filter projects (Ctrl+F)");
+        let label = match state.list.sort {
+            Sort::LastOpened => "Last opened",
+            Sort::Name => "Name",
+        };
+        egui::ComboBox::from_id_salt("sort")
+            .selected_text(label)
+            .width(sort_width)
+            .show_ui(ui, |ui| {
+                for (sort, name) in [(Sort::LastOpened, "Last opened"), (Sort::Name, "Name")] {
+                    if ui.selectable_label(state.list.sort == sort, name).clicked() {
+                        actions.push(Action::SetSort(sort));
+                    }
+                }
+            });
+    });
+}
+
+fn list(ui: &mut Ui, state: &mut ManagerState, actions: &mut Vec<Action>) {
+    let order = state.visible();
+    if order.is_empty() {
+        empty_state(ui, state);
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for &i in &order {
+                let r = &state.rows[i];
+                let selected = state.selected.as_ref() == Some(&r.entry.path);
+                let reveal = selected && state.reveal_selected;
+                row(ui, r, selected, reveal, now, actions);
+            }
+        });
+    state.reveal_selected = false;
+}
+
+fn empty_state(ui: &mut Ui, state: &mut ManagerState) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() / 3.0);
+        if state.rows.is_empty() {
+            ui.heading("No projects yet");
+            ui.label(
+                RichText::new("Create a new game, or add one you already have.")
+                    .color(colors::TEXT_MUTED),
+            );
+        } else {
+            ui.label(format!("No projects match \"{}\".", state.filter));
+            if ui.button("Clear filter").clicked() {
+                state.filter.clear();
+            }
+        }
+    });
+}
+
+fn row(ui: &mut Ui, r: &Row, selected: bool, reveal: bool, now: u64, actions: &mut Vec<Action>) {
+    let path = &r.entry.path;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), sizes::MANAGER_ROW),
+        Sense::hover(),
+    );
+    let id = ui.id().with(path);
+    let resp = ui.interact(rect, id, Sense::click());
+    let radius = CornerRadius::same(sizes::RADIUS);
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, radius, colors::ACCENT_SOFT);
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, colors::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    } else if resp.hovered() {
+        painter.rect_filled(rect, radius, colors::SURFACE_RAISED);
+    }
+    if reveal {
+        resp.scroll_to_me(None);
+    }
+
+    let body = TextStyle::Body.resolve(ui.style());
+    let small = TextStyle::Small.resolve(ui.style());
+    let ink = if r.missing {
+        colors::TEXT_MUTED
+    } else {
+        colors::TEXT
+    };
+    let char_width = painter
+        .layout_no_wrap("0".into(), small.clone(), ink)
+        .size()
+        .x;
+
+    // Star.
+    let star = egui::Rect::from_min_size(
+        rect.min + egui::vec2(sizes::SPACING, 0.0),
+        egui::vec2(sizes::ROW_HEIGHT, rect.height()),
+    );
+    let star_resp = ui
+        .interact(star, id.with("star"), Sense::click())
+        .on_hover_text("Favourite (Ctrl+D)");
+    ui.painter().text(
+        star.center(),
+        Align2::CENTER_CENTER,
+        "\u{2605}",
+        body.clone(),
+        if r.entry.favourite {
+            colors::WARNING
+        } else {
+            colors::BORDER_STRONG
+        },
+    );
+    if star_resp.clicked() {
+        actions.push(Action::Select(path.clone()));
+        actions.push(Action::ToggleFavourite);
+    }
+
+    // Remove button of a missing row, at the right edge.
+    let mut right = rect.right() - sizes::SPACING;
+    if r.missing {
+        let label = "Remove";
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(label.into(), body.clone(), ink)
+            .size()
+            .x;
+        let width = text_width + 2.0 * ui.spacing().button_padding.x;
+        let button = egui::Rect::from_center_size(
+            egui::pos2(right - width / 2.0, rect.center().y),
+            egui::vec2(width, sizes::INPUT_HEIGHT),
+        );
+        let clicked = ui
+            .put(button, Button::new(label))
+            .on_hover_text("Remove from the list (Del). Files are not deleted.")
+            .clicked();
+        if clicked {
+            actions.push(Action::Select(path.clone()));
+            actions.push(Action::Remove);
+        }
+        right = button.left() - sizes::SPACING;
+    }
+
+    // Left column: name + version, then the path.
+    let left = star.right() + sizes::SPACING;
+    let top = rect.top() + sizes::SPACING;
+    let bottom = rect.bottom() - sizes::SPACING;
+    let painter = ui.painter();
+    let name = painter.text(egui::pos2(left, top), Align2::LEFT_TOP, &r.name, body, ink);
+    if let Some(v) = &r.version {
+        painter.text(
+            egui::pos2(name.right() + sizes::SPACING, name.bottom()),
+            Align2::LEFT_BOTTOM,
+            v,
+            small.clone(),
+            colors::TEXT_MUTED,
+        );
+    }
+    let left_width = (right - left) * LEFT_SHARE;
+    let path_text = path.to_string_lossy();
+    painter.text(
+        egui::pos2(left, bottom),
+        Align2::LEFT_BOTTOM,
+        middle_truncate(&path_text, (left_width / char_width) as usize),
+        small.clone(),
+        colors::TEXT_MUTED,
+    );
+
+    // Right column: last opened, then the state line.
+    painter.text(
+        egui::pos2(right, top),
+        Align2::RIGHT_TOP,
+        relative_time(r.entry.last_opened, now),
+        small.clone(),
+        colors::TEXT_MUTED,
+    );
+    let right_chars = ((right - left) * (1.0 - LEFT_SHARE) / char_width) as usize;
+    let state_line = |text: String, color| {
+        painter.text(
+            egui::pos2(right, bottom),
+            Align2::RIGHT_BOTTOM,
+            middle_truncate(&text, right_chars),
+            small.clone(),
+            color,
+        );
+    };
+    if r.missing {
+        state_line("Folder not found".into(), colors::WARNING);
+    } else if let Some(e) = &r.error {
+        state_line(e.clone(), colors::ERROR);
+    } else {
+        match &r.engine {
+            EngineState::NotFound(p) => {
+                state_line(
+                    format!("Engine not found at {}", p.display()),
+                    colors::WARNING,
+                );
+            }
+            EngineState::Other(p) => {
+                let galley = painter.layout_no_wrap(
+                    "Other engine".into(),
+                    small.clone(),
+                    colors::TEXT_MUTED,
+                );
+                let chip = egui::Rect::from_min_max(
+                    egui::pos2(right - galley.size().x, bottom - galley.size().y),
+                    egui::pos2(right, bottom),
+                )
+                .expand2(egui::vec2(sizes::SPACING, 1.0));
+                painter.rect_stroke(
+                    chip,
+                    CornerRadius::same(sizes::RADIUS),
+                    Stroke::new(1.0, colors::BORDER_STRONG),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(
+                    egui::pos2(right - galley.size().x, bottom - galley.size().y),
+                    galley,
+                    colors::TEXT_MUTED,
+                );
+                ui.interact(chip, id.with("engine"), Sense::hover())
+                    .on_hover_text(p.display().to_string());
+            }
+            EngineState::Same | EngineState::Unknown => {}
+        }
+    }
+
+    if resp.clicked() || resp.secondary_clicked() {
+        actions.push(Action::Select(path.clone()));
+    }
+    if resp.double_clicked() {
+        actions.push(Action::Open);
+    }
+    resp.on_hover_text(path.display().to_string())
+        .context_menu(|ui| {
+            let fav = if r.entry.favourite {
+                "Remove from favourites"
+            } else {
+                "Add to favourites"
+            };
+            for (label, action) in [
+                ("Open Folder", Action::OpenFolder),
+                (fav, Action::ToggleFavourite),
+                ("Remove from list", Action::Remove),
+            ] {
+                if ui.button(label).clicked() {
+                    actions.push(Action::Select(path.clone()));
+                    actions.push(action);
+                    ui.close();
+                }
+            }
+        });
+}
+
+fn status_bar(ui: &mut Ui, state: &ManagerState) {
+    ui.horizontal_centered(|ui| {
+        let n = state.rows.len();
+        ui.label(format!("{n} project{}", if n == 1 { "" } else { "s" }));
+        if let Some(status) = &state.status {
+            ui.separator();
+            ui.label(status);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "MelonEngine v{} at {}",
+                    env!("CARGO_PKG_VERSION"),
+                    state.engine_root.display()
+                ))
+                .color(colors::TEXT_MUTED),
+            );
+        });
+    });
+}

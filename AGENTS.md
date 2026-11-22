@@ -19,6 +19,7 @@ in verbatim.
 | `crates/melon_editor` | egui editor (ADR-0001): dock layout (`layout.rs`, `EditorTab`), theme tokens (`theme.rs`), console (`console.rs`, fed by `tracing`), content browser (`content.rs` state and logic, `content_view.rs` drawing), Content Drawer (`drawer.rs`), asset `.meta` files (`asset_db.rs`), file operations (`asset_ops.rs`), viewport logic (`viewport.rs`), gizmo math (`gizmo.rs`), play/pause/stop (`play.rs`), scene wrappers that add physics (`scene.rs`; the scene code itself is `melon_core::scene`), undo history (`history.rs`), the `.env` Inspector card (`environment_card.rs`), Project Settings window (`project_settings.rs`, with `quality_settings.rs`, `audio_settings.rs`, `player_settings.rs`), File > Build (`build_window.rs`). |
 | `crates/melon_test_game` | The in-engine test game: `GamePlugin` as an `rlib` + `dylib`, hot-reloaded in dev builds. |
 | `crates/melon_test_editor` | Editor exe for the test game (`main.rs` picks `GameSource`: hot-reload dll or static plugin), embeds the icon (`build.rs`, `icon.rc`). Its empty `lib.rs` makes `just game` build the game dylib. The shape copied into generated projects' `<crate>_editor`. |
+| `crates/melon_manager` | Project Manager (`melon_manager`): the "MelonEngine Projects" window and the CLI (`cli.rs`). `store.rs` (`projects.ron`, rows), `validate.rs`, `template.rs` (new project), `launch.rs` (cargo child with log), `gui/` (`state.rs` = every list action, UI-free and tested; `list_view.rs` draws; `mod.rs` = winit + wgpu surface + `EditorOverlay::run_ui`). Embeds the icon (`build.rs`, `icon.rc`). |
 | `crates/melon_host` | Library (`editor_main`, `run_player`, `GameSource`): winit event loop, input mapping, frame order (core update, editor, extract, render_scene, ui pass); with `--no-default-features` it is the player (`player.rs`, no `melon_editor` linked). No render pass code. |
 | `assets/models` | glTF models. `cube.glb` loads at startup. `review/` holds the snapshot scene's material test models (`grey_cube`, `material_spheres`, `normal_panel`, `emissive_cube`, `red_panel`, `green_panel`), written by `cargo run -p melon_render --example gen_review_assets` from the repo root; commit them when regenerated. |
 | `assets/shaders` | WGSL shaders, compiled in with `wgpu::include_wgsl!` (no runtime reload). Shared pieces are prepended with `concat!(include_str!(..))` (WGSL has no include): `mesh.wgsl` = `gi_common` + `ddgi_common` + `gi_ddgi` + `gi_ssgi` + `mesh`; `ddgi_update.wgsl` = `gi_common` + `ddgi_common` + it; `ssgi.wgsl` = `gi_common` + it. `clouds.wgsl` (own pipeline, the march) and `clouds_noise.wgsl` (compute, run once by `Clouds::build_noise`); `sky.wgsl` reads the cloud target (group 1). |
@@ -601,6 +602,23 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   packages it, runs it with `--frames 30`) and `--test new_project_builds`
   (generated project builds, hot-reload dylib builds, player runs, its gate
   passes).
+- **Project Manager (`melon_manager`).** `just manager` (`cargo run -p melon_manager`)
+  opens the window; any subcommand (`list`, `new`, `import`, `remove`, `open`;
+  `--projects-file <file>` first) runs without one. List file: `projects.ron` in
+  `<config dir>/MelonEngine/` (`%APPDATA%`, else `$XDG_CONFIG_HOME`, else
+  `$HOME/.config`), saved atomically; every save error shows in the status bar.
+  The exe writes `manager_path.txt` beside it for the editor. Window: own wgpu
+  surface (FIFO, no `melon_render`), egui through `EditorOverlay::run_ui`, redraw
+  on events plus egui's repaint requests (`ControlFlow::Wait`; no frame pacing).
+  Rows refresh on start and on window focus. All list logic is
+  `ManagerState::apply` (tests there); `list_view.rs` only draws and emits
+  `Action`s. Sizes `theme::sizes::MANAGER_*`. Manual check: `just manager` with
+  a `--projects-file` holding a real project, a favourite and a missing path:
+  favourite first, missing row greyed with "Folder not found" and Remove,
+  arrows / Home / End / PageUp / PageDown move the selection, Ctrl+F focuses the
+  filter, Esc clears it, Ctrl+D toggles the star, Del removes (status "Removed
+  <name> from the list. Files were not deleted."), Open Folder opens Explorer.
+  Not built yet (later tasks): New Project, Import, Locate, Open, Run Game.
 - **Light direction sign.** `Light::direction` is the direction light travels
   (from the light into the scene). Shaders want the opposite; pass
   `Light::to_light()`.

@@ -1,5 +1,5 @@
 use melon_core::project::{MANAGER_PATH_FILE, config_dir};
-use melon_manager::cli::{USAGE, engine_root, parse, run};
+use melon_manager::cli::{Command, USAGE, engine_root, parse, run};
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,6 +22,12 @@ fn main() -> std::process::ExitCode {
         if let Err(e) = wrote {
             eprintln!("Warning: cannot write {MANAGER_PATH_FILE}: {e}");
         }
+    }
+    if cli.command == Command::Gui {
+        let file = cli
+            .projects_file
+            .unwrap_or_else(|| config_dir().join("projects.ron"));
+        return std::process::ExitCode::from(melon_manager::gui::run(file, engine_root()));
     }
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     std::process::ExitCode::from(run(cli, &engine_root(), &mut out, &mut err))

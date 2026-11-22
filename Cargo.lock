@@ -2388,11 +2388,16 @@ name = "melon_manager"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "egui",
+ "embed-resource",
  "melon_core",
  "melon_editor",
+ "pollster 0.4.0",
  "ron",
  "serde",
  "serde_json",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

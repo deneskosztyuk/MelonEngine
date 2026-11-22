@@ -65,6 +65,13 @@ pub mod sizes {
     pub const LEFT_PANE: f32 = 220.0;
     pub const RIGHT_PANE: f32 = 260.0;
     pub const BOTTOM_PANE: f32 = 200.0;
+    /// Project manager: window, minimum window, project row height, New Project
+    /// dialog width, build log height.
+    pub const MANAGER_WINDOW: egui::Vec2 = egui::vec2(960.0, 600.0);
+    pub const MANAGER_MIN: egui::Vec2 = egui::vec2(720.0, 440.0);
+    pub const MANAGER_ROW: f32 = 56.0;
+    pub const DIALOG_NEW: f32 = 520.0;
+    pub const BUILD_LOG_HEIGHT: f32 = 260.0;
     pub const SETTINGS_WINDOW: egui::Vec2 = egui::vec2(720.0, 420.0);
     pub const SETTINGS_SECTIONS: f32 = 140.0;
     pub const SETTINGS_NAME: f32 = 140.0;
