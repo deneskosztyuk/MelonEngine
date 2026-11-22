@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-melon_host = { workspace = true, default-features = false }
+melon_host.workspace = true
 {{crate}}.workspace = true
 
 [build-dependencies]

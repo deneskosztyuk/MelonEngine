@@ -10,7 +10,7 @@ version = "0.1.0"
 embed-resource = "3"
 tracing = "0.1"
 melon_core = { path = "{{engine}}/crates/melon_core" }
-melon_host = { path = "{{engine}}/crates/melon_host" }
+melon_host = { path = "{{engine}}/crates/melon_host", default-features = false }
 {{crate}} = { path = "crates/{{crate}}" }
 {{crate}}_editor = { path = "crates/{{crate}}_editor" }
 {{crate}}_player = { path = "crates/{{crate}}_player" }
