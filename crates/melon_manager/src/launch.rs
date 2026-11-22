@@ -5,12 +5,14 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use melon_core::package::kill_tree;
 
 const MAX_LINES: usize = 2000;
+/// How long after exit the reader threads get to hand over the last lines.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Target {
@@ -40,6 +42,8 @@ pub struct Launch {
     phase: Phase,
     started: Instant,
     ran: bool,
+    /// Exit code and the deadline for the pipes to reach EOF.
+    exiting: Option<(i32, Instant)>,
 }
 
 impl Launch {
@@ -60,6 +64,11 @@ impl Launch {
             .env("MELON_MANAGER_EXE", manager_exe)
             .env("CARGO_TERM_PROGRESS_WHEN", "always")
             .env("CARGO_TERM_PROGRESS_WIDTH", "80");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         Self::start(cmd)
     }
 
@@ -84,6 +93,7 @@ impl Launch {
             phase: Phase::Building { done: 0, total: 0 },
             started: Instant::now(),
             ran: false,
+            exiting: None,
         })
     }
 
@@ -92,12 +102,19 @@ impl Launch {
         if matches!(self.phase, Phase::Exited { .. } | Phase::Cancelled) {
             return &self.phase;
         }
-        self.drain();
-        if let Ok(Some(status)) = self.child.try_wait() {
-            // Reader threads may still hold the last lines.
-            self.drain();
+        let disconnected = self.drain();
+        if self.exiting.is_none()
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            self.exiting = Some((status.code().unwrap_or(-1), Instant::now() + EXIT_GRACE));
+        }
+        // The reader threads may still hold the last lines: wait for EOF, but
+        // not for a grandchild that keeps the pipes open.
+        if let Some((code, deadline)) = self.exiting
+            && (disconnected || Instant::now() >= deadline)
+        {
             self.phase = Phase::Exited {
-                code: status.code().unwrap_or(-1),
+                code,
                 ran: self.ran,
             };
         }
@@ -120,9 +137,14 @@ impl Launch {
         self.started.elapsed()
     }
 
-    fn drain(&mut self) {
-        while let Ok(line) = self.rx.try_recv() {
-            self.push_line(line);
+    /// Moves queued lines into the log; true once both readers are done.
+    fn drain(&mut self) -> bool {
+        loop {
+            match self.rx.try_recv() {
+                Ok(line) => self.push_line(line),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => return true,
+            }
         }
     }
 
@@ -227,6 +249,15 @@ mod tests {
                 eprintln!("GRANDCHILD {}", grandchild.id());
                 let _ = grandchild.wait();
             }
+            "tail" => {
+                let mut err = std::io::BufWriter::new(std::io::stderr().lock());
+                for i in 0..5000 {
+                    writeln!(err, "line {i}").unwrap();
+                }
+                writeln!(err, "error: boom").unwrap();
+                err.flush().unwrap();
+                std::process::exit(101);
+            }
             _ => std::thread::sleep(Duration::from_secs(60)),
         }
     }
@@ -313,6 +344,25 @@ mod tests {
             }
         );
         assert!(l.lines().iter().any(|s| s == "line 199999"));
+    }
+
+    #[test]
+    fn last_lines_survive_exit() {
+        let mut l = Launch::start(fake("tail")).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !matches!(l.poll(), Phase::Exited { .. }) {
+            assert!(Instant::now() < end, "did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            l.poll(),
+            &Phase::Exited {
+                code: 101,
+                ran: false
+            }
+        );
+        let i = first_error(l.lines()).expect("error line kept");
+        assert_eq!(l.lines()[i], "error: boom");
     }
 
     #[test]
