@@ -531,7 +531,10 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   with the `KeepOnSceneLoad` marker (and their children) survive a request
   (Unity's DontDestroyOnLoad; not saved in scenes); the editor's Play / Stop
   rebuilds do not keep them. The system runs `.before(update_actions_system)`.
-- **Player mode.** `cargo run -p melon_host --no-default-features` is the
+- **Player mode.** `melon_host::run_player(&GamePlugin)`, called by a
+  project's `<crate>_player` binary (`just play` in a project; the engine repo
+  has no player binary; `cargo check -p melon_host --no-default-features`
+  checks the player build), is the
   player: no editor, game plugin linked statically (`core.add_plugin`),
   `Playing` from frame 1, `GameInputGate` open, Esc is the game's, the
   cursor follows the `Cursor` resource (default free and visible; a game
@@ -548,8 +551,9 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   and the game runs an empty world (exit 0). The project root is the executable's folder when
   `game.pak` lies beside it, else the source tree. Features of `melon_host`:
   `editor` (links `melon_editor`), `hot-reload` (implies `editor`); the
-  editor builds need `--no-default-features --features editor` (the
-  `just run` / `ship` recipes do). Keep shared host code (`map_key`,
+  editor with the game linked statically (no hot reload) is
+  `melon_test_editor --no-default-features --features editor` (the
+  `just run` / `fast-run` recipes; not the player). Keep shared host code (`map_key`,
   `record_button`, `pacing`) free of editor types.
 - **Asset pack (`game.pak`, `melon_core::pack`).** Little endian: 32-byte
   header (`MELONPAK`, version u32 = 1, count u32, index offset u64, index
@@ -566,7 +570,7 @@ user sees in the Console. The terminal output still follows `RUST_LOG`.
   resolved against the model's pack path). Settings loaders
   (`ron_file::load`) read `config/*.ron` from the installed pack
   (`pack::install`) without a disk fallback.
-- **Packaging.** `melon_package` (its `just package` recipe moved to project justfiles) and the
+- **Packaging.** `melon_package` (its `just package` recipe moves to project justfiles) and the
   editor's File > Build run the same steps: `build_player` builds the
   player with `cargo build -p melon_host --release --no-default-features
   --target-dir target/package` and `RUSTFLAGS=-C target-feature=+crt-static`,
