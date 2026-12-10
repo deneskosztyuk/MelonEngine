@@ -2,11 +2,11 @@
 
 A from-scratch 3D game engine written in Rust.
 
-![Sich village at golden hour: the low sun behind an oak and a birch, long shadows, volumetric clouds](docs/images/sich_horizon.jpg)
+![Sich village at golden hour: the watchtower and a thatched roof against the low sun, long shadows, volumetric clouds](docs/images/sich_watchtower.jpg)
 
 | | |
 |---|---|
-| ![Thatched roofs and the well under a sky of volumetric clouds](docs/images/sich_sun_rooftops.jpg) | ![Looking up past a birch into the cloud layer, lit from behind](docs/images/sich_sky.jpg) |
+| ![The village square from above: villagers around the well, thatched huts, the watchtower and a log pile](docs/images/sich_village.jpg) | ![Looking up past an oak into the cloud layer, lit from behind](docs/images/sich_sky.jpg) |
 
 *The Sich village demo scene (`assets/scenes/sich_demo.ron` in the separate `sich` project): DDGI, cascaded
 sun shadows, SSAO, bloom and volumetric clouds, rendered with the snapshot
