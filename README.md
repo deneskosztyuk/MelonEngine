@@ -6,7 +6,7 @@ A from-scratch 3D game engine written in Rust.
 
 | | |
 |---|---|
-| ![The village square from above: villagers around the well, thatched huts, the watchtower and a log pile](docs/images/sich_village.jpg) | ![Looking up past an oak into the cloud layer, lit from behind](docs/images/sich_sky.jpg) |
+| ![The village square from above: villagers around the well, thatched huts, the watchtower and a log pile](docs/images/sich_village.jpg) | ![Looking up past an oak into the cloud layer, lit from behind](docs/images/sich_oak_clouds.jpg) |
 
 *The Sich village demo scene (`assets/scenes/sich_demo.ron` in the separate `sich` project): DDGI, cascaded
 sun shadows, SSAO, bloom and volumetric clouds, rendered with the snapshot
