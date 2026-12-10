@@ -675,12 +675,15 @@ fn render(window: Arc<Window>, out: &str, view: &str, flags: &[String]) -> Resul
         // through the engine's own update and extraction; camera and quality
         // stay as set above, and --fog still overrides the fog.
         let mut core = melon_core::Core::new();
-        let root = server.root().to_path_buf();
-        core.world.insert_resource(std::mem::replace(
-            &mut server,
-            AssetServer::new(root.clone()),
-        ));
-        melon_core::scene::load_scene(&mut core.world, &root.join(path))?;
+        let file = server.root().join(path);
+        // A project's scene reads its assets from that project (the nearest
+        // folder with melon.project.ron), else from this repo.
+        let root = file
+            .ancestors()
+            .find(|d| d.join("melon.project.ron").is_file())
+            .map_or_else(|| server.root().to_path_buf(), std::path::Path::to_path_buf);
+        core.world.insert_resource(AssetServer::new(root));
+        melon_core::scene::load_scene(&mut core.world, &file)?;
         core.update();
         let extracted = melon_render::extract(&mut core.world);
         frame = FrameData {
